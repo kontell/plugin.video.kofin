@@ -2080,3 +2080,9 @@ msgstr ""
 msgctxt "#30899"
 msgid "540p"
 msgstr ""
+
+# 30900 — one more name of a feature a Kodi may lack (30876).
+
+msgctxt "#30900"
+msgid "Kodi's watched and resume entries in the Kofin add-on"
+msgstr ""

@@ -429,5 +429,6 @@
   "#30894": "Ei enää palvelimella",
   "#30895": "%s ei ole enää palvelimella, ja se poistettiin kirjastosta",
   "#30896": "Synkronoidut kirjastot pysyvät Kodissa, kunnes kirjaudut uudelleen; toinen tili poistaa ne.",
-  "#30897": "%s/%s kappaletta jonossa"
+  "#30897": "%s/%s kappaletta jonossa",
+  "#30900": "Kodin katsottu- ja jatkamisvalinnat Kofin-lisäosassa"
 }

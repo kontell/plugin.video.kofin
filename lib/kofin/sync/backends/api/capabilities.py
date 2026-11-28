@@ -34,10 +34,14 @@ FEATURE_LABELS = (
     ("song_date_added", 30882),
     ("asset_clean", 30883),
     ("tempo", 30884),
+    ("file_events", 30900),
 )
 FEATURES = tuple(name for name, _label in FEATURE_LABELS)
 # Every feature on: a Kodi 23 carrying the kontell/xbmc changes.
 ALL = frozenset(FEATURES)
+# The features that shape no row. The pass leaves them out of the set it runs
+# with and stamps (Native._begin), so that gaining one compares nothing again.
+SHAPES_NO_ROW = frozenset({"file_events"})
 
 
 def contract() -> dict[str, Any]:
@@ -71,6 +75,7 @@ def inspect(allow_dirty: bool = False) -> dict[str, Any]:
     capture = {
         "application": application if isinstance(application, dict) else {},
         "methods": schema.get("methods", {}),
+        "notifications": schema.get("notifications", {}),
         "types": schema.get("types", {}),
         "system_addons": {},
     }

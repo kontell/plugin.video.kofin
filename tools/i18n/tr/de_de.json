@@ -429,5 +429,6 @@
   "#30894": "Nicht mehr auf dem Server",
   "#30895": "%s ist nicht mehr auf dem Server und wurde aus der Bibliothek entfernt",
   "#30896": "Die synchronisierten Bibliotheken bleiben in Kodi, bis du dich wieder anmeldest; ein anderes Konto entfernt sie.",
-  "#30897": "%s von %s Titeln eingereiht"
+  "#30897": "%s von %s Titeln eingereiht",
+  "#30900": "Kodis Menüeinträge für Gesehen und Fortsetzen im Kofin-Add-on"
 }

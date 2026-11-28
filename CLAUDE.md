@@ -741,7 +741,9 @@ What remains is kofin's own:
   the set it ran with (`store.features_applied`): a set that moved since the last pass, a
   Kodi upgrade, runs the next pass as a repair, the compare of every row, where nothing is
   written that already matches, and a Kodi that lacks a feature is never told its library
-  is stale for it. The stamp carries `metadata.SERIALIZER` too (`store.serializer_applied`),
+  is stale for it. A feature that shapes no row (`capabilities.SHAPES_NO_ROW`) stays out of
+  that set, or an update that first asks for it would compare every library on every Kodi
+  that has it. The stamp carries `metadata.SERIALIZER` too (`store.serializer_applied`),
   and a number that moved runs the same repair: a bump otherwise reaches only the rows a
   pass is handed, and a row that never changes keeps the old build's state for good. **R3:** a feature that is off says so once, in the start log and under
   "Not on this Kodi" in Library status, never per item or per pass. Two features are
@@ -1124,6 +1126,26 @@ What remains is kofin's own:
   with a total is "set, nothing to resume" to Kodi, which is what stops it falling back to the
   bookmark it saved for the plugin path; the *resolved* item in `plugin/play.py` must never be
   stamped with zero, for the opposite reason (`plugin/listitems.py` explains both).
+- **Kodi's own watched and resume entries on a listing row reach the server through
+  `Files.OnPlayCountChanged` and `Files.OnResumePointChanged`** (`KodiUserData.submit_row`, the
+  `file_events` feature, Kodi 23). The row is in no library, so `VideoLibrary.OnUpdate` never
+  names it, and a Kodi without the feature announces nothing: there the Jellyfin actions menu
+  has the watched toggle and the reset, which it otherwise leaves to Kodi
+  (`context._kodi_reaches`). A plugin's folder and a song have no such entry in Kodi, so their
+  toggle stays on every Kodi. Four things are easy to re-break:
+  - Only a row's own URL is an edit (`urls.row_item_id`). A library row's `/native/` URL is
+    announced beside the `OnUpdate` the outbox already takes.
+  - Kodi announces a playback's own changes in the same words, a finished play and a stop inside
+    its first three minutes both as a reset to 0, ahead of the stop's callback
+    (`Player.owns_play_state`).
+  - The edit is the server call alone. `kodirpc.clear_resume_bookmark` is itself announced as a
+    reset, so a handler that ran `actions.reset_resume` would answer itself for ever.
+  - Kodi lists the container again before the announcement is heard, and drops a
+    `Container.Refresh` that comes while it loads ("updating in progress" in its log). So a
+    listing carries when it was asked for (`state.PROP_LISTED`), and the service asks for it
+    again only once it is on screen and began before the server took the edit
+    (`KodiUserData._relist`). A search that prompted for its term carries none: listing it again
+    prompts again.
 - **A settings button that writes a setting has to close the dialog first.** `close=true`
   runs `SaveAndClose()` *before* the builtin, so the route writes with the dialog already
   shut; written into one that is still open, the value is reverted when the user backs out

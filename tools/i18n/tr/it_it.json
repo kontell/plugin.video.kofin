@@ -429,5 +429,6 @@
   "#30894": "Non più sul server",
   "#30895": "La libreria %s non è più sul server ed è stata rimossa da Kodi",
   "#30896": "Le librerie sincronizzate restano in Kodi finché non accedi di nuovo; un altro account le rimuove.",
-  "#30897": "%s brani su %s in coda"
+  "#30897": "%s brani su %s in coda",
+  "#30900": "Voci di Kodi per visto e ripresa nell'add-on Kofin"
 }

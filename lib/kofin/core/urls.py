@@ -34,3 +34,19 @@ PARAM_UNATTENDED = "unattended"
 
 def plugin_url(params: dict[str, str]) -> str:
     return BASE_URL + "?" + urlencode(params)
+
+
+def play_path(item_id: str) -> str:
+    """The playback URL of an item — one spelling, because Kodi keys what it
+    remembers about a plugin row (its resume bookmark, its play count) on this
+    exact string, and the reset that clears the bookmark has to name it
+    identically (actions.reset_resume)."""
+    return plugin_url({"mode": "play", "id": item_id})
+
+
+def row_item_id(url: str) -> str:
+    """The item whose listing row ``url`` is (:func:`play_path`), or ''. A
+    play URL with more parameters was never a row's."""
+    prefix = play_path("")
+    item_id = url[len(prefix) :] if url.startswith(prefix) else ""
+    return "" if "&" in item_id else item_id

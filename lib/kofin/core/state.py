@@ -122,6 +122,14 @@ PROP_NATIVE_REFRESH = "kofin.native.refresh"
 # separate interpreters with nothing in common but this window.
 PROP_LISTING_FLIGHT = "kofin.listing.flight"
 
+# When the listing on screen was asked for, on the monotonic clock the whole
+# process shares. A property of the container, not of a window, and the video
+# window drops it while it lists again. Earns its place because the one that
+# asked is the *plugin* process and the one that has to know whether the
+# listing has a change the server took (service/kodiuserdata.py) is the
+# service.
+PROP_LISTED = "kofin.listed"
+
 # Which Play all owns the music playlist (plugin/playall.py, ipc.START_QUEUE).
 # A second Play all while the first is still adding its tracks takes the
 # playlist over: the first stops adding, and the service starts only the

@@ -5,7 +5,7 @@ import copy
 import pytest
 
 from kofin.sync import private
-from kofin.sync.backends.api import metadata, native, patch, paths
+from kofin.sync.backends.api import capabilities, metadata, native, patch, paths
 from kofin.sync.backends.api.native import Native
 from kofin.sync.backends.api.store import Store, namespace
 from kofin.sync.catalogue import BackendMismatch, EarlierLibrary
@@ -584,6 +584,33 @@ def test_a_library_filed_with_its_tag_loses_it_at_the_next_pass(store, backend, 
     backend.reconcile()
     assert not methods(kodi, "VideoLibrary.SetMovieDetails")
     assert not methods(kodi, "VideoLibrary.GetMovieDetails")
+
+
+def test_a_feature_that_shapes_no_row_has_none_compared(
+    store, backend, kodi, monkeypatch
+):
+    """Gaining one (a Kodi upgrade, or the first build to ask for it) is no
+    reason to compare the library; gaining any other is."""
+    shaping = capabilities.ALL - capabilities.SHAPES_NO_ROW
+    features = [shaping]
+    monkeypatch.setattr(capabilities, "features", lambda: features[0])
+    store.publish([movie("a"), movie("b")] + show_bundle(episodes=1), library=LIB)
+    backend.setup()
+    backend.reconcile()
+    assert not store.pending()
+    assert store.features_applied() == shaping
+
+    def asked():
+        kodi.calls.clear()
+        backend.reconcile()
+        return [method for method, _params in kodi.calls]
+
+    idle = asked()
+    features[0] = capabilities.ALL
+    assert asked() == idle
+    assert store.features_applied() == shaping
+    features[0] = capabilities.ALL - {"season_plot"}
+    assert asked() != idle
 
 
 def test_a_small_scope_wanted_whole_is_read_in_one_listing(store, backend, kodi):

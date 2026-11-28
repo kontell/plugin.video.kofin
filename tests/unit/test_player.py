@@ -1,9 +1,10 @@
 import os
+from types import SimpleNamespace
 
 import pytest
 
 from kofin.core import state
-from kofin.service.player import Player
+from kofin.service.player import PLAY_STATE_SETTLE_SECONDS, Player
 from tests.unit.fakes import FakeAddon, FakeWindow
 
 
@@ -124,6 +125,29 @@ def test_a_claim_installed_on_a_paused_player_says_so(monkeypatch):
     assert player.current_item()["Paused"] is True
     drain(player)
     assert api.calls[0][1]["IsPaused"] is True
+
+
+def test_a_playbacks_play_state_is_the_players_until_it_settles(monkeypatch):
+    """Kodi announces what a playback makes of an item as it announces a
+    viewer's mark, and can do so a moment after the stop."""
+    player, _api = make_player(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(
+        "kofin.service.player.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    assert not player.owns_play_state("m1")
+
+    queue_item()
+    player.onPlayBackStarted()
+    assert player.owns_play_state("m1")
+    assert not player.owns_play_state("m2")
+
+    player.onPlayBackStopped()
+    clock[0] += PLAY_STATE_SETTLE_SECONDS - 0.1
+    assert player.owns_play_state("m1")
+    assert not player.owns_play_state("m2")
+    clock[0] += 0.2
+    assert not player.owns_play_state("m1")
 
 
 def test_claim_and_report_lifecycle(monkeypatch):

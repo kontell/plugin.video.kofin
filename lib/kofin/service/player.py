@@ -47,6 +47,10 @@ LIVE_SWEEP_SECONDS = 15.0
 # before calling the playback foreign.
 BACKFILL_GRACE_SECONDS = 3.0
 
+# How long after a playback ended a change of its item's play state is still
+# taken for that playback's (Player.owns_play_state).
+PLAY_STATE_SETTLE_SECONDS = 2.0
+
 # How far into an item counts as having watched it, for the
 # ``deleteAfterWatching`` offer. Jellyfin's own played threshold.
 WATCHED_FRACTION = 0.9
@@ -143,6 +147,8 @@ class Player(xbmc.Player):
         self._modal = modal
         self.api = api
         self._item: JsonDict | None = None
+        # The item of the playback that ended last, and when.
+        self._ended: tuple[str, float] = ("", 0.0)
         self._ticker: _Ticker | None = None
         self._lock = threading.Lock()
         # Driven by SyncPlay; while True, Play Next is withheld — the group
@@ -192,6 +198,18 @@ class Player(xbmc.Player):
         identity source), or None for idle/foreign playback."""
         with self._lock:
             return self._item
+
+    def owns_play_state(self, item_id: str) -> bool:
+        """Whether a change of the item's play state that Kodi announces is a
+        playback's own, which the server is told of by the stop report.
+
+        Kodi saves a playback's state as it closes the file, ahead of the stop
+        it then calls back, and announces it as it would a viewer's mark."""
+        with self._lock:
+            if self._item is not None and self._item.get("Id") == item_id:
+                return True
+            ended, when = self._ended
+        return ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS
 
     # -- lyrics ---------------------------------------------------------------
 
@@ -396,6 +414,8 @@ class Player(xbmc.Player):
         with self._lock:
             item = self._item
             self._item = None
+            if item is not None:
+                self._ended = (str(item["Id"]), time.monotonic())
         if item is None:
             return
         LOG.debug("<-- stop %s", item["Id"])

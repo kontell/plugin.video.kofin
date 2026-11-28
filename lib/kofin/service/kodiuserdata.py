@@ -22,16 +22,33 @@ to the row (``Store.written_userdata``): an announcement handled after a
 later write to the row, or late after kofin's own, is neither. The viewer's
 edits are queued durably in kofin.db for the server, where a pass's commit
 cannot drop them.
+
+A row of kofin's own listings is in no library. A Kodi with the
+``file_events`` feature announces what those items do to it by its URL, as
+``Files.OnPlayCountChanged`` and ``Files.OnResumePointChanged``; one without it
+announces nothing::
+
+    play count   {"file": "plugin://…?mode=play&id=…", "playcount": 1}
+    resume reset {"file": "…", "resume": {"position": 0.0, "total": 0.0}}
+
+The server alone holds that row's state, so the edit goes straight to it. Kodi
+announces what a playback makes of the row the same way, and a library row's
+change by its ``/native/`` URL beside its ``OnUpdate``: neither is an edit
+here.
 """
 
 import queue
 import threading
-from typing import Any, Optional
+import time
+from typing import Any, Callable, NamedTuple, Optional, Union
 
-from kofin.core import kodirpc
+import xbmc
+
+from kofin.core import kodirpc, settings, state, toast
 from kofin.core.api import Api
 from kofin.core.http import JellyfinError
 from kofin.core.log import Logger
+from kofin.core.urls import BASE_URL, row_item_id
 
 LOG = Logger(__name__)
 
@@ -44,6 +61,22 @@ UPDATE_RESUME = "resume"
 # record. Music is absent: AudioLibrary.OnUpdate is a different announcement
 # and Kodi has no watched/resume UI for songs.
 WATCHED_MEDIA = ("movie", "episode", "musicvideo")
+
+# How long a listing that is loading is waited for before it is left as it is.
+RELIST_WAIT = 10.0
+RELIST_POLL = 0.1
+
+
+class RowEdit(NamedTuple):
+    """A viewer's edit of a listing row; ``played`` is None for a resume
+    reset."""
+
+    item_id: str
+    played: Optional[bool]
+
+
+Update = tuple[str, int, str, int]
+Job = Union[Update, RowEdit]
 
 
 def parse_update(data: JsonDict) -> Optional[tuple[str, int, str, int]]:
@@ -69,25 +102,56 @@ def parse_update(data: JsonDict) -> Optional[tuple[str, int, str, int]]:
     return kind, kodi_id, str(media), playcount
 
 
+def parse_row(data: JsonDict) -> Optional[RowEdit]:
+    """The edit a ``Files`` payload makes of a listing row. None for any other
+    file, a resume point set rather than reset, or a malformed payload."""
+    item_id = row_item_id(str(data.get("file") or ""))
+    if not item_id:
+        return None
+    playcount = data.get("playcount")
+    if isinstance(playcount, int):
+        return RowEdit(item_id, playcount > 0)
+    resume = data.get("resume")
+    if isinstance(resume, dict) and resume.get("position") == 0:
+        return RowEdit(item_id, None)
+    return None
+
+
 class KodiUserData:
     """Applies Kodi-side watched/resume changes to the Jellyfin server.
 
-    Work runs on one worker thread, so the JSON-RPC read and the kofin.db
-    write stay off Kodi's notification thread, where the announcements
-    arrive; marking a whole season watched fires one announcement per episode.
+    Work runs on one worker thread, so the JSON-RPC read, the kofin.db write
+    and the server call stay off Kodi's notification thread, where the
+    announcements arrive; marking a whole season watched fires one
+    announcement per episode.
+
+    ``owned`` says whether a row's change is a playback's own
+    (Player.owns_play_state).
     """
 
-    def __init__(self, api: Api) -> None:
+    def __init__(
+        self, api: Api, owned: Callable[[str], bool] = lambda item_id: False
+    ) -> None:
         self.api = api
-        self._queue: queue.Queue[Optional[tuple[str, int, str, int]]] = queue.Queue()
+        self._owned = owned
+        self._queue: queue.Queue[Optional[Job]] = queue.Queue()
         self._worker: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
     def submit(self, data: JsonDict) -> None:
         """Queue an OnUpdate payload; ignores what kofin does not act on."""
         parsed = parse_update(data)
-        if parsed is None:
-            return
+        if parsed is not None:
+            self._enqueue(parsed)
+
+    def submit_row(self, data: JsonDict) -> None:
+        """Queue a ``Files`` payload; ignores what is no viewer's edit of a
+        listing row."""
+        edit = parse_row(data)
+        if edit is not None and not self._owned(edit.item_id):
+            self._enqueue(edit)
+
+    def _enqueue(self, job: Job) -> None:
         with self._lock:
             if self._worker is None:
                 # Started on the first announcement worth acting on: most
@@ -96,7 +160,7 @@ class KodiUserData:
                 self._worker = threading.Thread(target=self._run, name="kofin-userdata")
                 self._worker.daemon = True
                 self._worker.start()
-        self._queue.put(parsed)
+        self._queue.put(job)
 
     def stop(self) -> None:
         with self._lock:
@@ -115,12 +179,19 @@ class KodiUserData:
             if job is None:
                 return
             try:
-                self._apply(*job)
-            except JellyfinError as error:
-                LOG.debug("userdata push failed (%s); parking it for replay", error)
-                self._park(*job)
+                if isinstance(job, RowEdit):
+                    self._apply_row(job)
+                else:
+                    self._apply_update(job)
             except Exception:
                 LOG.exception("kodi userdata push failed")
+
+    def _apply_update(self, update: Update) -> None:
+        try:
+            self._apply(*update)
+        except JellyfinError as error:
+            LOG.debug("userdata push failed (%s); parking it for replay", error)
+            self._park(*update)
 
     def _park(self, kind: str, kodi_id: int, media: str, playcount: int) -> None:
         try:
@@ -167,3 +238,38 @@ class KodiUserData:
             if store.is_echo(item_id, "resume", {"position": position}):
                 return
             store.local(item_id, {"position": position})
+
+    def _apply_row(self, edit: RowEdit) -> None:
+        LOG.debug("row edit of %s: played=%s", edit.item_id, edit.played)
+        try:
+            if edit.played is None:
+                self.api.set_resume_position(edit.item_id, 0)
+            elif edit.played:
+                self.api.mark_played(edit.item_id)
+            else:
+                self.api.mark_unplayed(edit.item_id)
+        except JellyfinError as error:
+            LOG.warning("row edit of %s failed: %s", edit.item_id, error)
+            toast.show(settings.localized(30507), toast.ERROR)
+            return
+        self._relist()
+
+    def _relist(self) -> None:
+        """Have the listing on screen show what the server has just taken.
+
+        Kodi lists the container again as its own job ends, ahead of the
+        announcement, so that listing is usually of the state before. It also
+        drops a refresh that comes while the container loads, so a load is
+        waited for, and the listing it ends in asked for again only when it
+        began too early.
+        """
+        taken = time.monotonic()
+        while self._queue.empty() and time.monotonic() - taken < RELIST_WAIT:
+            if not xbmc.getInfoLabel("Container.FolderPath").startswith(BASE_URL):
+                return
+            listed = xbmc.getInfoLabel("Container.Property(%s)" % state.PROP_LISTED)
+            if listed:
+                if float(listed) < taken:
+                    xbmc.executebuiltin("Container.Refresh")
+                return
+            time.sleep(RELIST_POLL)

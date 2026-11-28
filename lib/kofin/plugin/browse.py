@@ -1,6 +1,7 @@
 """Directory listings: addon root, library nodes, and drill-down browsing."""
 
 import os
+import time
 from typing import Any, Callable, Optional
 from collections.abc import Iterable
 
@@ -598,12 +599,18 @@ def listing(request: Request, build: Builder, what: str) -> None:
         xbmcplugin.endOfDirectory(request.handle, succeeded=False)
         return
     try:
+        # Ahead of the first question: a listing is as old as its answers.
+        _stamp(request.handle, "%.3f" % time.monotonic())
         set_category(request.handle, plugin_category(request.params))
         build(request, api)
     except JellyfinError as error:
         LOG.warning("%s failed %s: %s", what, dict(request.params), error)
         _announce_failure(error)
         xbmcplugin.endOfDirectory(request.handle, succeeded=False)
+
+
+def _stamp(handle: int, value: str) -> None:
+    xbmcplugin.setProperty(handle, state.PROP_LISTED, value)
 
 
 def _announce_failure(error: Exception) -> None:
@@ -900,7 +907,12 @@ def _search(request: Request, api: Api) -> None:
         _search_menu(request)
         return
 
-    query = request.params.get("query", "") or _ask_for_query(kind)
+    query = request.params.get("query", "")
+    if not query:
+        # Listed again, it would ask the viewer again, so the service must
+        # find no stamp to go by.
+        _stamp(request.handle, "")
+        query = _ask_for_query(kind)
     if not query:
         # Cancelled at the keyboard. A failed fetch is what returns the
         # viewer to where they were; an empty listing would strand them in a

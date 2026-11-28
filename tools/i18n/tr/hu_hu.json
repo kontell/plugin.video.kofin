@@ -429,5 +429,6 @@
   "#30894": "Már nincs a kiszolgálón",
   "#30895": "%s már nincs a kiszolgálón, ezért el lett távolítva a médiatárból",
   "#30896": "A szinkronizált könyvtárak a Kodiban maradnak, amíg újra be nem jelentkezel; egy másik fiók eltávolítja őket.",
-  "#30897": "%s / %s szám sorba állítva"
+  "#30897": "%s / %s szám sorba állítva",
+  "#30900": "A Kodi megtekintési és folytatási menüpontjai a Kofin bővítményben"
 }

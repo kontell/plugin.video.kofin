@@ -486,5 +486,6 @@
   "#30896": "The synced libraries stay in Kodi until you log in again; a different account removes them.",
   "#30897": "Queued %s of %s tracks",
   "#30898": "480p",
-  "#30899": "540p"
+  "#30899": "540p",
+  "#30900": "Kodi's watched and resume entries in the Kofin add-on"
 }
