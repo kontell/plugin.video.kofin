@@ -1753,6 +1753,22 @@ class Store(Catalogue):
                 ],
             )
 
+    def sent_userdata(self, item_id: str) -> Optional[dict[str, Any]]:
+        """The userdata the last pass to compare the item sent to its row or
+        found there, whatever its generation or age: written ahead of the
+        setters (patch.Applier.flush), it holds a write that was never
+        acknowledged."""
+        with Database() as db:
+            self._prepare(db.cursor)
+            row = db.cursor.execute(
+                "SELECT payload FROM api_expected WHERE namespace=? AND item_id=?",
+                (self.namespace, item_id),
+            ).fetchone()
+        if not row:
+            return None
+        sent: dict[str, Any] = json.loads(row[0])
+        return sent
+
     def is_echo(self, item_id: str, field: str, value: Any) -> bool:
         with Database() as db:
             self._prepare(db.cursor)

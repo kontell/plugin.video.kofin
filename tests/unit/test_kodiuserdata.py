@@ -135,6 +135,7 @@ def test_resume_query_covers_every_watched_media_type():
 class FakeStore:
     def __init__(self):
         self.edits = []
+        self.invalidated = []
         self.echoes = set()
         # The resume position the last pass filed on each item's row.
         self.filed = {}
@@ -144,6 +145,9 @@ class FakeStore:
 
     def local(self, item_id, fields):
         self.edits.append((item_id, fields))
+
+    def invalidate(self, item_ids):
+        self.invalidated.extend(item_ids)
 
     def mapping(self, item_id):
         from kofin.sync.backends.api.store import Mapping
@@ -166,18 +170,19 @@ def outbox(monkeypatch):
     return store
 
 
-def test_a_watched_mark_is_a_local_edit_for_the_pass(outbox):
+def test_a_watched_mark_goes_to_the_pass(outbox):
+    """The pass reads the row against what kofin last wrote to it and the
+    server's state (test_api_lifecycle): the worker queues no edit itself."""
     api = RecordingApi()
     assert drain(api, [MARK_WATCHED, MARK_UNWATCHED]) == []
-    assert outbox.edits == [
-        ("jf-ep-1", {"playcount": 1}),
-        ("jf-ep-1", {"playcount": 0}),
-    ]
+    assert outbox.invalidated == ["jf-ep-1", "jf-ep-1"]
+    assert outbox.edits == []
 
 
 def test_the_echo_of_the_passs_own_write_is_not_an_edit(outbox):
     outbox.echoes.add(("jf-ep-1", "playcount"))
     drain(RecordingApi(), [MARK_WATCHED])
+    assert outbox.invalidated == []
     assert outbox.edits == []
 
 

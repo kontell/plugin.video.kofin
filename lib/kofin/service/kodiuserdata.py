@@ -15,8 +15,13 @@ that still holds one was not reset, and a row that holds none is queued as
 reset whatever kofin last filed on it, since Kodi's player writes its bookmark
 at a stop before the pass has filed the play.
 
-Kofin's own writes announce too: ``Store.is_echo`` filters them out, and the
-user's edits are queued durably in kofin.db for the server.
+Kofin's own writes announce too, and ``Store.is_echo`` filters out the echo
+of a write still in flight. A play count it does not recognise puts the item
+back to the pass, which reads Kodi's row against what kofin last wrote to it
+and the server's state (``patch.local_edits``): an announcement handled after
+the item moved on, or after a later write to the row, matches one of those,
+and only the viewer's own mark reaches the outbox. A reset resume point is
+queued durably in kofin.db for the server.
 """
 
 import queue
@@ -140,9 +145,8 @@ class KodiUserData:
             return
         store = current_store()
         if kind == UPDATE_PLAYCOUNT:
-            if store.is_echo(item_id, "playcount", playcount):
-                return
-            store.local(item_id, {"playcount": playcount})
+            if not store.is_echo(item_id, "playcount", playcount):
+                store.invalidate([item_id])
         else:
             position = kodirpc.resume_seconds(kodi_id, media)
             if position is None or position:

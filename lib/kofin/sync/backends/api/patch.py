@@ -460,7 +460,7 @@ class Applier:
         )
         assets, files = self._assets(record)
         if self._acknowledged(
-            record, kodi_id, mapping, previous, inputs, assets, files, repair
+            record, row, kodi_id, mapping, previous, inputs, assets, files, repair
         ):
             return None
         desired = metadata.details(
@@ -533,9 +533,14 @@ class Applier:
         if record.item_id in self.local:
             return True
         if record.kind in PLAYABLE and previous.get("userdata"):
-            edits = local_edits(
-                row, previous["userdata"], metadata.userdata(record.item)
-            )
+            desired = metadata.userdata(record.item)
+            edits = local_edits(row, previous["userdata"], desired)
+            sent = self.store.sent_userdata(record.item_id) if edits else None
+            if sent:
+                # A row holding what a pass sent it is that pass's write,
+                # whether or not its acknowledgement was committed.
+                ours = local_edits(row, sent, desired)
+                edits = {key: value for key, value in edits.items() if key in ours}
             if edits:
                 self.store.local(record.item_id, edits)
                 return True
@@ -578,6 +583,7 @@ class Applier:
     def _acknowledged(
         self,
         record: Record,
+        row: dict[str, Any],
         kodi_id: int,
         mapping: Optional[Mapping],
         previous: dict[str, Any],
@@ -607,6 +613,12 @@ class Applier:
             and mapping.kodi_id == kodi_id
             and hash_matches(previous.get("hash"), record.item)
             and previous.get("inputs") == inputs
+            # A write that was never acknowledged moved the row's userdata.
+            and not (
+                kind in PLAYABLE
+                and previous.get("userdata")
+                and local_edits(row, previous["userdata"], previous["userdata"])
+            )
         ):
             acked = previous
             if assets is not None and previous.get("assets", "") != assets:
