@@ -772,6 +772,31 @@ def test_a_song_rebuilt_at_zero_keeps_its_played_mark_on_the_server(
     assert not store.pending()
 
 
+def test_a_play_whose_acknowledgement_was_lost_is_no_viewers_play(
+    store, backend, kodi, monkeypatch
+):
+    """The pass files a play and stops before its commit; the server takes
+    the play back. The row holds the pass's own write, not the viewer's."""
+    items = album_bundle(songs=1)
+    items[2]["UserData"] = {"Played": False, "PlayCount": 0}
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    row = next(iter(kodi.songs.values()))
+    items[2]["UserData"] = {"Played": True, "PlayCount": 1}
+    store.publish([items[2]])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert row["playcount"] == 1
+
+    items[2]["UserData"] = {"Played": False, "PlayCount": 0}
+    store.publish([items[2]])
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert row["playcount"] == 0
+
+
 def test_music_patch_failure_keeps_the_song_pending(store, backend, kodi):
     items = album_bundle(songs=1)
     items[2]["UserData"] = {"Played": True, "PlayCount": 1}

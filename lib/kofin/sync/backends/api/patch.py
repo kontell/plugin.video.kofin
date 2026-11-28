@@ -533,9 +533,10 @@ class Applier:
         if record.item_id in self.local:
             return True
         if record.kind in PLAYABLE and previous.get("userdata"):
-            # What kofin last wrote to the row, acknowledged or not: a row
-            # holding it is kofin's own write, and one holding anything else
-            # is the viewer's, even back to the acknowledged state.
+            # What the row holds as far as kofin knows, a write Kodi took
+            # whose acknowledgement was lost included (Store.written_userdata):
+            # a row holding anything else is the viewer's, even back to the
+            # acknowledged state.
             written = self.store.written_userdata(record.item_id)
             edits = local_edits(
                 row, written or previous["userdata"], metadata.userdata(record.item)
@@ -616,7 +617,7 @@ class Applier:
             and not (
                 kind in PLAYABLE
                 and previous.get("userdata")
-                and local_edits(row, previous["userdata"], previous["userdata"])
+                and not matches(row, previous["userdata"])
             )
         ):
             acked = previous
@@ -729,6 +730,12 @@ class Applier:
                 return None
             if previous.get("userdata"):
                 edits = local_edits(row, previous["userdata"], desired)
+                if edits:
+                    # A play whose acknowledgement was lost is the row
+                    # holding what kofin wrote (Store.written_userdata).
+                    written = self.store.written_userdata(record.item_id)
+                    if written:
+                        edits = local_edits(row, written, desired)
                 if edits:
                     self.store.local(record.item_id, edits)
                     return None
@@ -957,11 +964,14 @@ class Applier:
         confirmations: list[tuple[str, Optional[dict[str, Any]]]] = []
         confirming = []
         refused = []
+        landed = []
         for patch, reply in zip(patches, replies):
             if isinstance(reply, Exception):
                 self.fail(patch.record, reply, errors)
                 refused.append(patch.record.item_id)
                 continue
+            if patch.record.kind in PLAYABLE and "userdata" in patch.applied:
+                landed.append((patch.record.item_id, patch.applied["userdata"]))
             table = KINDS[patch.record.kind]
             if table.removal == "rescan":
                 # Confirmed by the scope once the kind's patches are all sent.
@@ -980,6 +990,7 @@ class Applier:
             )
             confirming.append(patch)
         self.store.forget_expected(refused)
+        self.store.land_many(landed)
         for patch, reply in zip(confirming, rpc_batch(confirmations)):
             record = patch.record
             try:

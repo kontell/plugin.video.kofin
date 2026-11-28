@@ -1572,6 +1572,60 @@ def test_a_reset_resume_keeps_the_play_count_kofin_wrote(
     assert store.written_userdata("a")["playcount"] == 0
 
 
+def test_a_write_the_batch_never_sent_is_no_viewer_edit(
+    store, backend, kodi, monkeypatch
+):
+    """Kodi stops inside the setter batch, after the pass wrote the batch's
+    expectations: the row Kodi never wrote still holds what was there, and
+    the next pass writes the server's state instead of sending that back."""
+    from kofin.core import kodirpc
+
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=PLAYED)])
+    batch = kodirpc.batch
+
+    def stopped(requests):
+        if any(method == "VideoLibrary.SetMovieDetails" for method, _ in requests):
+            raise InterruptedError("Kodi stopped")
+        return batch(requests)
+
+    monkeypatch.setattr(kodirpc, "batch", stopped)
+    with pytest.raises(InterruptedError):
+        backend.reconcile()
+    monkeypatch.setattr(kodirpc, "batch", batch)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 0
+
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 2
+
+
+def test_a_lost_acknowledgement_of_a_play_count_is_written_back(
+    store, backend, kodi, monkeypatch
+):
+    """The pass writes a higher count and stops before its commit; the server
+    goes back to the acknowledged payload. Both counts are watched, and the
+    row is still written back to the server's."""
+    once = {"Played": True, "PlayCount": 1, "PlaybackPositionTicks": 0}
+    thrice = {"Played": True, "PlayCount": 3, "PlaybackPositionTicks": 0}
+    store.publish([movie(UserData=once)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=thrice)])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 3
+
+    store.publish([movie(UserData=once)])
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 1
+
+
 def test_snapshot_pin_survives_interrupted_scan(store, backend, kodi, monkeypatch):
     store.publish([movie()], library=LIB)
     scan = backend.scan
