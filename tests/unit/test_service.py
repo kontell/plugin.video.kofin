@@ -1365,20 +1365,19 @@ def test_a_listing_rows_change_reaches_the_userdata_watcher(logged_in):
     assert submitted == ([data for _method, data in changes] if logged_in else [])
 
 
-def test_a_playbacks_own_change_of_a_row_is_the_players():
-    """The watcher asks this generation's player whose change it is."""
+def test_a_rows_change_waits_on_this_generations_playback_of_it():
     service = Service()
     service.credentials.is_logged_in = True
+    queued = []
+    service.kodi_userdata._enqueue = queued.append  # type: ignore[method-assign]
     item_id = "0123456789abcdef0123456789abcdef"
-    service.player._item = {"Id": item_id}
+    change = json.dumps({"file": play_path(item_id), "playcount": 1})
 
-    service.onNotification(
-        "xbmc",
-        "Files.OnPlayCountChanged",
-        json.dumps({"file": play_path(item_id), "playcount": 1}),
-    )
+    service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
+    service.player._take_up({"Id": item_id})
+    service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
 
-    assert service.kodi_userdata._worker is None
+    assert [edit.over for edit in queued] == [None, service.player._over]
 
 
 # --- websocket post-connect worker -------------------------------------------

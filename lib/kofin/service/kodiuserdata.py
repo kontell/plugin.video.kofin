@@ -62,17 +62,24 @@ UPDATE_RESUME = "resume"
 # and Kodi has no watched/resume UI for songs.
 WATCHED_MEDIA = ("movie", "episode", "musicvideo")
 
+# How long a change of a row that is playing is held, for the end of the
+# playback to show whose it is (Player.playback_over).
+PLAYBACK_HOLD = 2.0
+
 # How long a listing that is loading is waited for before it is left as it is.
 RELIST_WAIT = 10.0
 RELIST_POLL = 0.1
 
 
 class RowEdit(NamedTuple):
-    """A viewer's edit of a listing row; ``played`` is None for a resume
-    reset."""
+    """A change of a listing row, heard at ``heard``; ``played`` is None for a
+    resume reset. ``over`` is set once the row's playback has ended, None when
+    it has none: a viewer's edit, unless that end follows."""
 
     item_id: str
     played: Optional[bool]
+    heard: float = 0.0
+    over: Optional[threading.Event] = None
 
 
 Update = tuple[str, int, str, int]
@@ -103,7 +110,7 @@ def parse_update(data: JsonDict) -> Optional[tuple[str, int, str, int]]:
 
 
 def parse_row(data: JsonDict) -> Optional[RowEdit]:
-    """The edit a ``Files`` payload makes of a listing row. None for any other
+    """The change a ``Files`` payload makes of a listing row. None for any other
     file, a resume point set rather than reset, or a malformed payload."""
     item_id = row_item_id(str(data.get("file") or ""))
     if not item_id:
@@ -125,15 +132,20 @@ class KodiUserData:
     announcements arrive; marking a whole season watched fires one
     announcement per episode.
 
-    ``owned`` says whether a row's change is a playback's own
-    (Player.owns_play_state).
+    ``playback_over`` is the player's (Player.playback_over).
     """
 
     def __init__(
-        self, api: Api, owned: Callable[[str], bool] = lambda item_id: False
+        self,
+        api: Api,
+        playback_over: Callable[
+            [str], Optional[threading.Event]
+        ] = lambda item_id: None,
     ) -> None:
         self.api = api
-        self._owned = owned
+        self._playback_over = playback_over
+        # When the server took an edit the listing on screen may lack (_relist).
+        self._taken: Optional[float] = None
         self._queue: queue.Queue[Optional[Job]] = queue.Queue()
         self._worker: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -145,11 +157,14 @@ class KodiUserData:
             self._enqueue(parsed)
 
     def submit_row(self, data: JsonDict) -> None:
-        """Queue a ``Files`` payload; ignores what is no viewer's edit of a
-        listing row."""
+        """Queue a ``Files`` payload; ignores what is no change of a listing
+        row, or is one a playback that has just ended made."""
         edit = parse_row(data)
-        if edit is not None and not self._owned(edit.item_id):
-            self._enqueue(edit)
+        if edit is None:
+            return
+        over = self._playback_over(edit.item_id)
+        if over is None or not over.is_set():
+            self._enqueue(edit._replace(heard=time.monotonic(), over=over))
 
     def _enqueue(self, job: Job) -> None:
         with self._lock:
@@ -179,10 +194,13 @@ class KodiUserData:
             if job is None:
                 return
             try:
-                if isinstance(job, RowEdit):
-                    self._apply_row(job)
-                else:
-                    self._apply_update(job)
+                try:
+                    if isinstance(job, RowEdit):
+                        self._apply_row(job)
+                    else:
+                        self._apply_update(job)
+                finally:
+                    self._relist()
             except Exception:
                 LOG.exception("kodi userdata push failed")
 
@@ -240,6 +258,10 @@ class KodiUserData:
             store.local(item_id, {"position": position})
 
     def _apply_row(self, edit: RowEdit) -> None:
+        held = edit.heard + PLAYBACK_HOLD - time.monotonic()
+        if edit.over is not None and edit.over.wait(max(held, 0.0)):
+            LOG.debug("row change of %s is its playback's", edit.item_id)
+            return
         LOG.debug("row edit of %s: played=%s", edit.item_id, edit.played)
         try:
             if edit.played is None:
@@ -252,10 +274,11 @@ class KodiUserData:
             LOG.warning("row edit of %s failed: %s", edit.item_id, error)
             toast.show(settings.localized(30507), toast.ERROR)
             return
-        self._relist()
+        self._taken = time.monotonic()
 
     def _relist(self) -> None:
-        """Have the listing on screen show what the server has just taken.
+        """Have the listing on screen show what the server has taken, once no
+        more is queued.
 
         Kodi lists the container again as its own job ends, ahead of the
         announcement, so that listing is usually of the state before. It also
@@ -263,13 +286,16 @@ class KodiUserData:
         waited for, and the listing it ends in asked for again only when it
         began too early.
         """
-        taken = time.monotonic()
-        while self._queue.empty() and time.monotonic() - taken < RELIST_WAIT:
-            if not xbmc.getInfoLabel("Container.FolderPath").startswith(BASE_URL):
-                return
-            listed = xbmc.getInfoLabel("Container.Property(%s)" % state.PROP_LISTED)
-            if listed:
-                if float(listed) < taken:
-                    xbmc.executebuiltin("Container.Refresh")
+        if self._taken is None:
+            return
+        deadline = time.monotonic() + RELIST_WAIT
+        stamp = "Container.Property(%s)" % state.PROP_LISTED
+        while self._queue.empty():
+            ours = xbmc.getInfoLabel("Container.FolderPath").startswith(BASE_URL)
+            listed = xbmc.getInfoLabel(stamp) if ours else ""
+            if listed and float(listed) < self._taken:
+                xbmc.executebuiltin("Container.Refresh")
+            if listed or not ours or time.monotonic() >= deadline:
+                self._taken = None
                 return
             time.sleep(RELIST_POLL)

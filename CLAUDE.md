@@ -1136,8 +1136,9 @@ What remains is kofin's own:
   - Only a row's own URL is an edit (`urls.row_item_id`). A library row's `/native/` URL is
     announced beside the `OnUpdate` the outbox already takes.
   - Kodi announces a playback's own changes in the same words, a finished play and a stop inside
-    its first three minutes both as a reset to 0, ahead of the stop's callback
-    (`Player.owns_play_state`).
+    its first three minutes both as a reset to 0, ahead of the stop's callback. So a change of a
+    row that is playing is held for the end that would follow it, and is a viewer's when the row
+    plays on (`Player.playback_over`, `PLAYBACK_HOLD`).
   - The edit is the server call alone. `kodirpc.clear_resume_bookmark` is itself announced as a
     reset, so a handler that ran `actions.reset_resume` would answer itself for ever.
   - Kodi lists the container again before the announcement is heard, and drops a

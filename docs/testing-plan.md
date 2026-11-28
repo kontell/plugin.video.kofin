@@ -464,12 +464,14 @@ Jellyfin 12.4.0, KofinSyncQueue 12.0.0.6. Each video refresh was `VideoLibrary.R
 
 Three builds, each a throwaway profile with this build and no synced library unless said: stock Kodi 23 master (d46135ca506, `file_events` the only feature on), the kontell test release (3a5eb4a27d1, every feature on) and Kodi 22.0-RC1 (every feature off). jf12 is Jellyfin 12.0.0-rc5, behind a proxy that logs the writes and can be slow to list, slow to write or refuse a write. The row is a 733 s recording with a server position, driven from the context menu, every pick gated on `ListItem.Label`.
 
-- [PASS] Both Kodi 23 builds: Reset resume position, Mark as watched and Mark as unwatched each made one server call and the row read right 0.5 s after the press. Mark as watched on a row with a resume point made two (the reset, then the mark) and one listing.
+- [PASS] Both Kodi 23 builds: Reset resume position, Mark as watched and Mark as unwatched each made one server call and the row read right 0.5 s after the press. Mark as watched on a row with a resume point made two (the reset, then the mark).
 - [PASS] Both: Jellyfin actions on the row offered neither the reset nor the watched toggle; on a show's row it offered the toggle, and Kodi offered nothing.
 - [PASS] Both: with the list answer held back 2 s and the write 0.7 s, the row was listed again after the stale answer and read right at 4.7 s; with the write held 1.5 s, at 2.1 s; with neither held, one listing in all. Kodi logged no "updating in progress".
 - [PASS] Both: a refused write raised the toast, left the server as it was and asked for no listing.
 - [PASS] Both: a reset in Continue watching took the row out of it.
 - [PASS] Test release: a row with a resume point played from the beginning and stopped after 5 s, and a 12 s film played to its end. A listener beside kofin heard Kodi announce the reset, the play count and the reset; kofin made no call but the playback reports. A mark 5.5 s after the stop was taken.
+- [PASS] Test release: Mark as watched on the row of the video playing behind the list. Both calls were made 2.4 s after the press, the row read right and the video played on; the stop after it made no call.
+- [PASS] Test release: Mark as watched on a row with a resume point, the mark refused behind the reset. The toast came up and the row was listed again without its resume point.
 - [PASS] Test release, Movies synced: marks on a library row made one outbox write each, with `Files.OnPlayCountChanged` announced for the `/native/` URL beside `VideoLibrary.OnUpdate`.
 - [PASS] Test release: a reset in a listing reached through a library node's `<path>`.
 - [PASS] Test release, Movies synced by the build before this one and this one installed over it: `file_events` came on, the next passes patched the one row the server had moved, and nothing was compared (no "Kodi's features changed").

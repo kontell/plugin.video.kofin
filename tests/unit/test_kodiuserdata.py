@@ -5,6 +5,7 @@ The two announcement shapes are the ones Kodi sends: the nested one from
 """
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -297,16 +298,38 @@ def screen(monkeypatch):
     return box
 
 
-def apply_rows(api, payloads, owned=lambda item_id: False):
+def apply_rows(api, payloads, playback_over=lambda item_id: None):
     """Each payload as the worker applies it, with nothing queued behind it."""
-    watcher = KodiUserData(api, owned)
+    watcher = KodiUserData(api, playback_over)
     jobs = []
     watcher._enqueue = jobs.append
     for payload in payloads:
         watcher.submit_row(payload)
     for job in jobs:
         watcher._apply_row(job)
+        watcher._relist()
     return api.calls
+
+
+class Over:
+    """A playback's end: set, or set ``after`` so long, or never within a wait.
+    What each wait was asked for is kept."""
+
+    def __init__(self, screen, after=None):
+        self.screen = screen
+        self.after = after
+        self.waits = []
+
+    def is_set(self):
+        return self.after == 0
+
+    def wait(self, timeout):
+        self.waits.append(timeout)
+        if self.after is not None and self.after <= timeout:
+            self.screen.clock += self.after
+            return True
+        self.screen.clock += timeout
+        return False
 
 
 def test_parse_row_shapes():
@@ -346,15 +369,55 @@ def test_a_rows_marks_go_to_the_server(screen):
     ]
 
 
-def test_a_playbacks_own_change_of_its_row_is_no_edit(screen):
-    """Kodi announces what a playback made of the row as it does a mark."""
+def test_a_change_the_playbacks_end_follows_is_the_playbacks(screen):
+    """Kodi announces what a playback made of the row as it does a mark, and
+    then the stop: both its changes wait for the one end."""
+    screen.folder = ""
+    over = Over(screen, after=0.3)
     other = {"file": play_path("jf-2"), "playcount": 1}
     calls = apply_rows(
         RecordingApi(),
         [ROW_WATCHED, ROW_RESET, other],
-        owned=lambda item_id: item_id == "jf-1",
+        playback_over=lambda item_id: over if item_id == "jf-1" else None,
     )
     assert calls == [("played", "jf-2")]
+    assert screen.clock == pytest.approx(100.6)
+
+
+def test_a_change_of_a_row_that_plays_on_is_a_viewers(screen):
+    """Held once, from when it was heard, however many there are."""
+    screen.folder = ""
+    over = Over(screen)
+    calls = apply_rows(
+        RecordingApi(), [ROW_RESET, ROW_WATCHED], playback_over=lambda item_id: over
+    )
+    assert calls == [("resume", "jf-1", 0), ("played", "jf-1")]
+    assert over.waits == [kodiuserdata.PLAYBACK_HOLD, 0.0]
+
+
+def test_a_change_of_a_row_that_has_just_ended_is_not_even_queued(screen):
+    watcher = KodiUserData(RecordingApi(), lambda item_id: Over(screen, after=0))
+    watcher.submit_row(ROW_WATCHED)
+    assert watcher._worker is None
+
+
+def test_the_real_players_event_is_what_is_waited_on(screen):
+    """A threading.Event, as Player.playback_over hands it."""
+    screen.folder = ""
+    ended, playing = threading.Event(), threading.Event()
+    watcher = KodiUserData(
+        RecordingApi(), lambda item_id: playing if item_id == "jf-1" else None
+    )
+    jobs = []
+    watcher._enqueue = jobs.append
+    watcher.submit_row(ROW_WATCHED)
+    assert jobs == [RowEdit("jf-1", True, 100.0, playing)]
+    ended.set()
+    watcher._apply_row(jobs[0]._replace(over=ended))
+    assert watcher.api.calls == []
+    screen.clock += kodiuserdata.PLAYBACK_HOLD
+    watcher._apply_row(jobs[0])
+    assert watcher.api.calls == [("played", "jf-1")]
 
 
 def test_a_mark_the_server_refuses_says_so_and_lists_nothing_again(screen, monkeypatch):
@@ -368,6 +431,7 @@ def test_a_mark_the_server_refuses_says_so_and_lists_nothing_again(screen, monke
     apply_rows(Refusing(), [ROW_WATCHED])
     assert len(toasts) == 1
     assert screen.refreshes == []
+    assert screen.stamps == ["50.0"]  # not even looked at
 
 
 def test_the_worker_takes_rows_and_library_updates_alike(outbox, kodi_resume, screen):
@@ -434,8 +498,56 @@ def test_only_the_last_of_several_marks_lists_again(screen):
     watcher.submit_row(ROW_WATCHED)
     watcher._queue.put(jobs[1])
     watcher._apply_row(jobs[0])
+    watcher._relist()
     assert screen.refreshes == []
     watcher._queue.get()
     watcher._apply_row(jobs[1])
+    watcher._relist()
     assert screen.refreshes == ["Container.Refresh"]
     assert api.calls == [("resume", "jf-1", 0), ("played", "jf-1")]
+
+
+def test_a_refresh_is_owed_once(screen):
+    screen.stamps = ["99.9", "99.9"]
+    watcher = KodiUserData(RecordingApi())
+    watcher._apply_row(RowEdit("jf-1", True))
+    watcher._relist()
+    watcher._relist()
+    assert screen.refreshes == ["Container.Refresh"]
+
+
+@pytest.mark.parametrize(
+    "second", [ROW_WATCHED, MARK_WATCHED], ids=["a refused mark", "a library update"]
+)
+def test_a_refresh_one_edit_is_owed_outlives_the_next_job(
+    screen, monkeypatch, outbox, kodi_resume, second
+):
+    """The reset went through; the job behind it lists nothing itself."""
+
+    class RefusingMarks(RecordingApi):
+        def mark_played(self, item_id):
+            raise JellyfinError("away")
+
+    monkeypatch.setattr(kodiuserdata.toast, "show", lambda *args: None)
+    screen.stamps = ["99.9"]
+    api = RefusingMarks()
+    watcher = KodiUserData(api)
+    watcher._enqueue = watcher._queue.put
+    watcher.submit_row(ROW_RESET)
+    (watcher.submit if second is MARK_WATCHED else watcher.submit_row)(second)
+
+    class Drained(Exception):
+        pass
+
+    # The worker's own loop, up to the job it would wait for.
+    def get(block=True):
+        if watcher._queue.empty():
+            raise Drained
+        return take()
+
+    take = watcher._queue.get
+    monkeypatch.setattr(watcher._queue, "get", get)
+    with pytest.raises(Drained):
+        watcher._run()
+    assert api.calls == [("resume", "jf-1", 0)]
+    assert screen.refreshes == ["Container.Refresh"]

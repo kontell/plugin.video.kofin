@@ -127,27 +127,63 @@ def test_a_claim_installed_on_a_paused_player_says_so(monkeypatch):
     assert api.calls[0][1]["IsPaused"] is True
 
 
-def test_a_playbacks_play_state_is_the_players_until_it_settles(monkeypatch):
+def test_the_playback_of_an_item_says_when_it_is_over(monkeypatch):
     """Kodi announces what a playback makes of an item as it announces a
-    viewer's mark, and can do so a moment after the stop."""
+    viewer's mark, just ahead of the stop or, at the latest, just after."""
     player, _api = make_player(monkeypatch)
     clock = [1000.0]
     monkeypatch.setattr(
         "kofin.service.player.time", SimpleNamespace(monotonic=lambda: clock[0])
     )
-    assert not player.owns_play_state("m1")
+    assert player.playback_over("m1") is None
 
     queue_item()
     player.onPlayBackStarted()
-    assert player.owns_play_state("m1")
-    assert not player.owns_play_state("m2")
+    over = player.playback_over("m1")
+    assert over is not None and not over.is_set()
+    assert player.playback_over("m2") is None
 
     player.onPlayBackStopped()
+    assert over.is_set()
     clock[0] += PLAY_STATE_SETTLE_SECONDS - 0.1
-    assert player.owns_play_state("m1")
-    assert not player.owns_play_state("m2")
+    assert player.playback_over("m1") is over
+    assert player.playback_over("m2") is None
     clock[0] += 0.2
-    assert not player.owns_play_state("m1")
+    assert player.playback_over("m1") is None
+
+
+def test_the_next_playback_ends_the_one_before_it(monkeypatch):
+    """Play Next hands over with no stop, and the item can be the same."""
+    player, _api = make_player(monkeypatch)
+    queue_item()
+    player.onPlayBackStarted()
+    first = player.playback_over("m1")
+
+    queue_item(Id="m2")
+    player.onPlayBackStarted()
+    second = player.playback_over("m2")
+    assert first.is_set() and not second.is_set()
+    assert player.playback_over("m1") is first
+
+    queue_item(Id="m2")
+    player.onPlayBackStarted()
+    assert second.is_set() and not player.playback_over("m2").is_set()
+
+
+def test_a_playback_is_over_before_its_ticker_is_waited_for(monkeypatch):
+    """The ticker may be in the middle of a request."""
+    player, _api = make_player(monkeypatch)
+    queue_item()
+    player.onPlayBackStarted()
+    over = player.playback_over("m1")
+    found = []
+    monkeypatch.setattr(
+        player,
+        "_stop_ticker",
+        lambda: found.append((over.is_set(), player.playback_over("m1") is over)),
+    )
+    player.onPlayBackEnded()
+    assert found == [(True, True)]
 
 
 def test_claim_and_report_lifecycle(monkeypatch):

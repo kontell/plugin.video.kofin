@@ -182,7 +182,7 @@ class Service(xbmc.Monitor):
         self.ws: Optional[WSClient] = None
         self.player = Player(self.api, modal=self.modal)
         self.remote = RemoteHandler()
-        self.kodi_userdata = KodiUserData(self.api, self.player.owns_play_state)
+        self.kodi_userdata = KodiUserData(self.api, self.player.playback_over)
         self.library: Optional[LibraryPort] = None
         self.downloads: Optional[DownloadsPort] = None
         self.syncplay: Optional[SyncPlayPort] = None

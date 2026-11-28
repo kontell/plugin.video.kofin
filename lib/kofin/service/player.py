@@ -48,8 +48,8 @@ LIVE_SWEEP_SECONDS = 15.0
 BACKFILL_GRACE_SECONDS = 3.0
 
 # How long after a playback ended a change of its item's play state is still
-# taken for that playback's (Player.owns_play_state).
-PLAY_STATE_SETTLE_SECONDS = 2.0
+# taken for that playback's (Player.playback_over).
+PLAY_STATE_SETTLE_SECONDS = 1.0
 
 # How far into an item counts as having watched it, for the
 # ``deleteAfterWatching`` offer. Jellyfin's own played threshold.
@@ -147,8 +147,10 @@ class Player(xbmc.Player):
         self._modal = modal
         self.api = api
         self._item: JsonDict | None = None
-        # The item of the playback that ended last, and when.
-        self._ended: tuple[str, float] = ("", 0.0)
+        # Set once the claimed playback is over, and the playback that ended
+        # last: its item, when, and its event (playback_over).
+        self._over = threading.Event()
+        self._ended: tuple[str, float, threading.Event] = ("", 0.0, self._over)
         self._ticker: _Ticker | None = None
         self._lock = threading.Lock()
         # Driven by SyncPlay; while True, Play Next is withheld — the group
@@ -199,17 +201,28 @@ class Player(xbmc.Player):
         with self._lock:
             return self._item
 
-    def owns_play_state(self, item_id: str) -> bool:
-        """Whether a change of the item's play state that Kodi announces is a
-        playback's own, which the server is told of by the stop report.
+    def playback_over(self, item_id: str) -> threading.Event | None:
+        """What is set once the item's playback is over: the one Kodi is
+        playing, or one that ended a moment ago. None when there is neither,
+        and a change of the item's play state cannot be a playback's own.
 
-        Kodi saves a playback's state as it closes the file, ahead of the stop
-        it then calls back, and announces it as it would a viewer's mark."""
+        Kodi saves a playback's state as it closes the file and announces it
+        as it would a viewer's mark, ahead of the stop it then calls back. So
+        a change heard while the item plays is the playback's if its end
+        follows, and a viewer's if the item plays on."""
         with self._lock:
             if self._item is not None and self._item.get("Id") == item_id:
-                return True
-            ended, when = self._ended
-        return ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS
+                return self._over
+            ended, when, over = self._ended
+        if ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS:
+            return over
+        return None
+
+    def _take_up(self, claim: JsonDict) -> None:
+        """Make ``claim`` the playback reported on."""
+        with self._lock:
+            self._item = claim
+            self._over = threading.Event()
 
     # -- lyrics ---------------------------------------------------------------
 
@@ -281,8 +294,7 @@ class Player(xbmc.Player):
         # hold pauses before _claim, whose wait runs the callback) found no
         # item to mark.
         claimed["Paused"] = bool(xbmc.getCondVisibility("Player.Paused"))
-        with self._lock:
-            self._item = claimed
+        self._take_up(claimed)
         state.set_playing_id(claimed["Id"])
         self._publish_streams(claimed)
         LOG.debug("--> play %s (%s)", claimed["Id"], claimed["PlayMethod"])
@@ -406,6 +418,11 @@ class Player(xbmc.Player):
 
     def finalize(self) -> None:
         """Report the stop and release all playback state."""
+        # First: stopping the ticker waits for a report it is in the middle of.
+        with self._lock:
+            if self._item is not None:
+                self._ended = (str(self._item["Id"]), time.monotonic(), self._over)
+            self._over.set()
         self.segments.reset()
         self._stop_ticker()
         self._stop_late_subtitles()
@@ -414,8 +431,6 @@ class Player(xbmc.Player):
         with self._lock:
             item = self._item
             self._item = None
-            if item is not None:
-                self._ended = (str(item["Id"]), time.monotonic())
         if item is None:
             return
         LOG.debug("<-- stop %s", item["Id"])
@@ -580,8 +595,7 @@ class Player(xbmc.Player):
             return
         claim["CurrentPosition"] = position
         claim["Paused"] = bool(xbmc.getCondVisibility("Player.Paused"))
-        with self._lock:
-            self._item = claim
+        self._take_up(claim)
         state.set_playing_id(claim["Id"])
         self._publish_streams(claim)
         LOG.debug("--> adopted %s (%s)", claim["Id"], claim.get("PlayMethod"))
