@@ -533,14 +533,13 @@ class Applier:
         if record.item_id in self.local:
             return True
         if record.kind in PLAYABLE and previous.get("userdata"):
-            desired = metadata.userdata(record.item)
-            edits = local_edits(row, previous["userdata"], desired)
-            sent = self.store.sent_userdata(record.item_id) if edits else None
-            if sent:
-                # A row holding what a pass sent it is that pass's write,
-                # whether or not its acknowledgement was committed.
-                ours = local_edits(row, sent, desired)
-                edits = {key: value for key, value in edits.items() if key in ours}
+            # What kofin last wrote to the row, acknowledged or not: a row
+            # holding it is kofin's own write, and one holding anything else
+            # is the viewer's, even back to the acknowledged state.
+            written = self.store.written_userdata(record.item_id)
+            edits = local_edits(
+                row, written or previous["userdata"], metadata.userdata(record.item)
+            )
             if edits:
                 self.store.local(record.item_id, edits)
                 return True
@@ -957,9 +956,11 @@ class Applier:
         self.native.pump()
         confirmations: list[tuple[str, Optional[dict[str, Any]]]] = []
         confirming = []
+        refused = []
         for patch, reply in zip(patches, replies):
             if isinstance(reply, Exception):
                 self.fail(patch.record, reply, errors)
+                refused.append(patch.record.item_id)
                 continue
             table = KINDS[patch.record.kind]
             if table.removal == "rescan":
@@ -978,6 +979,7 @@ class Applier:
                 )
             )
             confirming.append(patch)
+        self.store.forget_expected(refused)
         for patch, reply in zip(confirming, rpc_batch(confirmations)):
             record = patch.record
             try:

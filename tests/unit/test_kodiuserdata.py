@@ -56,15 +56,18 @@ def online(monkeypatch, tmp_path):
 
 @pytest.fixture
 def kodi_resume(monkeypatch):
-    """Kodi's stored resume position, settable per test."""
-    box = {"position": 0.0}
+    """Kodi's stored resume position and play count, settable per test."""
+    box = {"position": 0.0, "playcount": 0}
 
     def fake_rpc(query):
         request = json.loads(query)
         return json.dumps(
             {
                 "result": {
-                    "episodedetails": {"resume": {"position": box["position"]}},
+                    "episodedetails": {
+                        "resume": {"position": box["position"]},
+                        "playcount": box["playcount"],
+                    },
                     "id": request["id"],
                 }
             }
@@ -139,6 +142,8 @@ class FakeStore:
         self.echoes = set()
         # The resume position the last pass filed on each item's row.
         self.filed = {}
+        # The play count kofin last wrote to each item's row.
+        self.written = {}
 
     def is_echo(self, item_id, field, value):
         return (item_id, field) in self.echoes
@@ -148,6 +153,11 @@ class FakeStore:
 
     def invalidate(self, item_ids):
         self.invalidated.extend(item_ids)
+
+    def written_userdata(self, item_id):
+        if item_id not in self.written:
+            return None
+        return {"playcount": self.written[item_id]}
 
     def mapping(self, item_id):
         from kofin.sync.backends.api.store import Mapping
@@ -170,20 +180,43 @@ def outbox(monkeypatch):
     return store
 
 
-def test_a_watched_mark_goes_to_the_pass(outbox):
-    """The pass reads the row against what kofin last wrote to it and the
-    server's state (test_api_lifecycle): the worker queues no edit itself."""
+def test_a_watched_mark_is_a_local_edit_for_the_pass(outbox, kodi_resume):
+    outbox.written["jf-ep-1"] = 0
+    kodi_resume["playcount"] = 1
     api = RecordingApi()
-    assert drain(api, [MARK_WATCHED, MARK_UNWATCHED]) == []
-    assert outbox.invalidated == ["jf-ep-1", "jf-ep-1"]
-    assert outbox.edits == []
+    assert drain(api, [MARK_WATCHED]) == []
+    assert outbox.edits == [("jf-ep-1", {"playcount": 1})]
 
 
-def test_the_echo_of_the_passs_own_write_is_not_an_edit(outbox):
+def test_the_echo_of_the_passs_own_write_is_not_an_edit(outbox, kodi_resume):
     outbox.echoes.add(("jf-ep-1", "playcount"))
+    kodi_resume["playcount"] = 1
     drain(RecordingApi(), [MARK_WATCHED])
-    assert outbox.invalidated == []
     assert outbox.edits == []
+
+
+def test_a_late_echo_of_what_kofin_wrote_is_not_an_edit(outbox, kodi_resume):
+    """Handled after its expectation lapsed, the announcement still matches
+    what kofin last wrote to the row."""
+    outbox.written["jf-ep-1"] = 0
+    kodi_resume["playcount"] = 0
+    drain(RecordingApi(), [MARK_UNWATCHED])
+    assert outbox.edits == []
+
+
+def test_a_mark_the_row_no_longer_holds_is_not_an_edit(outbox, kodi_resume):
+    """A later write to the row came first: the announcement is older."""
+    outbox.written["jf-ep-1"] = 2
+    kodi_resume["playcount"] = 2
+    drain(RecordingApi(), [MARK_UNWATCHED])
+    assert outbox.edits == []
+
+
+def test_an_unreadable_row_goes_to_the_pass(outbox, monkeypatch):
+    monkeypatch.setattr("xbmc.executeJSONRPC", lambda query: "not json")
+    drain(RecordingApi(), [MARK_WATCHED])
+    assert outbox.edits == []
+    assert outbox.invalidated == ["jf-ep-1"]
 
 
 @pytest.mark.parametrize("filed", [1200.0, 0.0])

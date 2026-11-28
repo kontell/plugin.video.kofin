@@ -1753,21 +1753,45 @@ class Store(Catalogue):
                 ],
             )
 
-    def sent_userdata(self, item_id: str) -> Optional[dict[str, Any]]:
-        """The userdata the last pass to compare the item sent to its row or
-        found there, whatever its generation or age: written ahead of the
-        setters (patch.Applier.flush), it holds a write that was never
-        acknowledged."""
+    def written_userdata(self, item_id: str) -> Optional[dict[str, Any]]:
+        """The userdata kofin last wrote to the item's row or found there,
+        whatever its generation or age: the expectation, written ahead of the
+        setters (patch.Applier.flush) and so holding a write that was never
+        acknowledged, else the acknowledgement's. None for a row kofin has not
+        written."""
         with Database() as db:
             self._prepare(db.cursor)
-            row = db.cursor.execute(
+            sent = db.cursor.execute(
                 "SELECT payload FROM api_expected WHERE namespace=? AND item_id=?",
                 (self.namespace, item_id),
             ).fetchone()
-        if not row:
-            return None
-        sent: dict[str, Any] = json.loads(row[0])
-        return sent
+            native = (
+                None
+                if sent
+                else db.cursor.execute(
+                    "SELECT applied FROM api_native WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                ).fetchone()
+            )
+        if sent:
+            written: dict[str, Any] = json.loads(sent[0])
+            return written
+        applied = json.loads(native[0]) if native and native[0] else {}
+        userdata = applied.get("userdata")
+        return userdata if isinstance(userdata, dict) else None
+
+    def forget_expected(self, item_ids: Iterable[str]) -> None:
+        """Drop the expectations of writes Kodi refused: the rows still hold
+        what kofin wrote before."""
+        ids = list(item_ids)
+        if not ids:
+            return
+        with Database() as db:
+            self._prepare(db.cursor)
+            db.cursor.executemany(
+                "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
+                [(self.namespace, item_id) for item_id in ids],
+            )
 
     def is_echo(self, item_id: str, field: str, value: Any) -> bool:
         with Database() as db:
@@ -1792,10 +1816,11 @@ class Store(Catalogue):
     def local(self, item_id: str, values: dict[str, Any]) -> None:
         """Queue the viewer's edit of Kodi's row for the server.
 
-        The row holds the edit from now on, so the acknowledgement takes it
-        and the expectation of kofin's last write goes: the viewer's next
-        edit is a change from this one (patch.local_edits), even one back to
-        what kofin last wrote."""
+        The row holds the edit from now on, so the acknowledgement takes it,
+        and for a play count the expectation of kofin's last write goes: the
+        viewer's next mark is a change from this one (patch.local_edits), even
+        one back to what kofin last wrote. A reset resume point leaves the
+        expectation's play count standing."""
         with Database() as db:
             self._prepare(db.cursor)
             db.cursor.execute("BEGIN IMMEDIATE")
@@ -1824,10 +1849,11 @@ class Store(Catalogue):
                     "UPDATE api_native SET applied=? WHERE namespace=? AND item_id=?",
                     (encode(applied), self.namespace, item_id),
                 )
-            db.cursor.execute(
-                "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
-                (self.namespace, item_id),
-            )
+            if "playcount" in values:
+                db.cursor.execute(
+                    "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                )
         _written()
 
     def local_pending(self) -> list[tuple[str, dict[str, Any]]]:
