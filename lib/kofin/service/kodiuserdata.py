@@ -49,6 +49,7 @@ from kofin.core.api import Api
 from kofin.core.http import JellyfinError
 from kofin.core.log import Logger
 from kofin.core.urls import BASE_URL, row_item_id
+from kofin.service.ports import PlaybackEndPort
 
 LOG = Logger(__name__)
 
@@ -62,8 +63,8 @@ UPDATE_RESUME = "resume"
 # and Kodi has no watched/resume UI for songs.
 WATCHED_MEDIA = ("movie", "episode", "musicvideo")
 
-# How long a change of a row that is playing is held, for the end of the
-# playback to show whose it is (Player.playback_over).
+# How long a change of a row that its playback can have made is held, for the
+# playback's end to show whether it did (player.PlaybackEnd).
 PLAYBACK_HOLD = 2.0
 
 # How long a listing that is loading is waited for before it is left as it is.
@@ -73,13 +74,13 @@ RELIST_POLL = 0.1
 
 class RowEdit(NamedTuple):
     """A change of a listing row, heard at ``heard``; ``played`` is None for a
-    resume reset. ``over`` is set once the row's playback has ended, None when
-    it has none: a viewer's edit, unless that end follows."""
+    resume reset. ``end`` is the end of the row's playback, None when it has
+    none."""
 
     item_id: str
     played: Optional[bool]
     heard: float = 0.0
-    over: Optional[threading.Event] = None
+    end: Optional[PlaybackEndPort] = None
 
 
 Update = tuple[str, int, str, int]
@@ -132,18 +133,16 @@ class KodiUserData:
     announcements arrive; marking a whole season watched fires one
     announcement per episode.
 
-    ``playback_over`` is the player's (Player.playback_over).
+    ``playback_end`` is the player's (Player.playback_end).
     """
 
     def __init__(
         self,
         api: Api,
-        playback_over: Callable[
-            [str], Optional[threading.Event]
-        ] = lambda item_id: None,
+        playback_end: Callable[[str], Optional[PlaybackEndPort]] = lambda item_id: None,
     ) -> None:
         self.api = api
-        self._playback_over = playback_over
+        self._playback_end = playback_end
         # When the server took an edit the listing on screen may lack (_relist).
         self._taken: Optional[float] = None
         self._queue: queue.Queue[Optional[Job]] = queue.Queue()
@@ -162,9 +161,9 @@ class KodiUserData:
         edit = parse_row(data)
         if edit is None:
             return
-        over = self._playback_over(edit.item_id)
-        if over is None or not over.is_set():
-            self._enqueue(edit._replace(heard=time.monotonic(), over=over))
+        end = self._playback_end(edit.item_id)
+        if end is None or not end.made(edit.played, 0.0):
+            self._enqueue(edit._replace(heard=time.monotonic(), end=end))
 
     def _enqueue(self, job: Job) -> None:
         with self._lock:
@@ -259,7 +258,7 @@ class KodiUserData:
 
     def _apply_row(self, edit: RowEdit) -> None:
         held = edit.heard + PLAYBACK_HOLD - time.monotonic()
-        if edit.over is not None and edit.over.wait(max(held, 0.0)):
+        if edit.end is not None and edit.end.made(edit.played, max(held, 0.0)):
             LOG.debug("row change of %s is its playback's", edit.item_id)
             return
         LOG.debug("row edit of %s: played=%s", edit.item_id, edit.played)

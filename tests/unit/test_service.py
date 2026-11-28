@@ -1377,7 +1377,7 @@ def test_a_rows_change_waits_on_this_generations_playback_of_it():
     service.player._take_up({"Id": item_id})
     service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
 
-    assert [edit.over for edit in queued] == [None, service.player._over]
+    assert [edit.end for edit in queued] == [None, service.player._end]
 
 
 # --- websocket post-connect worker -------------------------------------------

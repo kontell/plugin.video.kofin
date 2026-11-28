@@ -47,9 +47,12 @@ LIVE_SWEEP_SECONDS = 15.0
 # before calling the playback foreign.
 BACKFILL_GRACE_SECONDS = 3.0
 
-# How long after a playback ended a change of its item's play state is still
-# taken for that playback's (Player.playback_over).
+# How long after a playback ended a change of its item's play state can still
+# be that playback's (Player.playback_end).
 PLAY_STATE_SETTLE_SECONDS = 1.0
+# Kodi clears the resume point of a play stopped before this
+# (ignoresecondsatstart).
+IGNORED_AT_START_SECONDS = 180.0
 
 # How far into an item counts as having watched it, for the
 # ``deleteAfterWatching`` offer. Jellyfin's own played threshold.
@@ -74,6 +77,40 @@ def watched_to_end(item: JsonDict) -> bool:
     if runtime <= 0:
         return False
     return float(item.get("CurrentPosition") or 0) >= runtime * WATCHED_FRACTION
+
+
+class PlaybackEnd:
+    """The end of a claimed playback, which tells the changes of its item's
+    play state the playback made from a viewer's.
+
+    Kodi saves a playback's state as it closes the file and announces it as it
+    would a viewer's mark, ahead of the stop it then calls back. What it can
+    save follows from where the playback had got to, and the rest is told by
+    whether the end comes."""
+
+    def __init__(self, claim: JsonDict) -> None:
+        self._claim = claim
+        self._over = threading.Event()
+
+    def has_come(self) -> None:
+        self._over.set()
+
+    def made(self, played: bool | None, wait: float) -> bool:
+        """Whether the playback made a change heard just now: a play counted
+        (``played`` True), or a resume point cleared (None). Waits up to
+        ``wait`` for the end, and only for a change it can have made."""
+        return self._can_make(played) and self._over.wait(wait)
+
+    def _can_make(self, played: bool | None) -> bool:
+        if played is False:
+            return False
+        position = float(self._claim.get("CurrentPosition") or 0)
+        runtime = float(self._claim.get("Runtime") or 0) / 10_000_000
+        # The position is the last tick's, and the tempo since may be double.
+        latest = position + 2 * PROGRESS_INTERVAL_SECONDS
+        if latest >= runtime * WATCHED_FRACTION:
+            return True
+        return played is None and position < IGNORED_AT_START_SECONDS
 
 
 KOFIN_LYRICS_ADDON = "script.kofin.lyrics"
@@ -147,10 +184,10 @@ class Player(xbmc.Player):
         self._modal = modal
         self.api = api
         self._item: JsonDict | None = None
-        # Set once the claimed playback is over, and the playback that ended
-        # last: its item, when, and its event (playback_over).
-        self._over = threading.Event()
-        self._ended: tuple[str, float, threading.Event] = ("", 0.0, self._over)
+        # The claimed playback's end, and the playback that ended last: its
+        # item, when, and its end (playback_end).
+        self._end = PlaybackEnd({})
+        self._ended: tuple[str, float, PlaybackEnd] = ("", 0.0, self._end)
         self._ticker: _Ticker | None = None
         self._lock = threading.Lock()
         # Driven by SyncPlay; while True, Play Next is withheld — the group
@@ -201,28 +238,23 @@ class Player(xbmc.Player):
         with self._lock:
             return self._item
 
-    def playback_over(self, item_id: str) -> threading.Event | None:
-        """What is set once the item's playback is over: the one Kodi is
-        playing, or one that ended a moment ago. None when there is neither,
-        and a change of the item's play state cannot be a playback's own.
-
-        Kodi saves a playback's state as it closes the file and announces it
-        as it would a viewer's mark, ahead of the stop it then calls back. So
-        a change heard while the item plays is the playback's if its end
-        follows, and a viewer's if the item plays on."""
+    def playback_end(self, item_id: str) -> PlaybackEnd | None:
+        """The end of the item's playback: the one Kodi is playing, or one
+        that ended a moment ago. None when there is neither, and a change of
+        the item's play state is nobody's but a viewer's."""
         with self._lock:
             if self._item is not None and self._item.get("Id") == item_id:
-                return self._over
-            ended, when, over = self._ended
+                return self._end
+            ended, when, end = self._ended
         if ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS:
-            return over
+            return end
         return None
 
     def _take_up(self, claim: JsonDict) -> None:
         """Make ``claim`` the playback reported on."""
         with self._lock:
             self._item = claim
-            self._over = threading.Event()
+            self._end = PlaybackEnd(claim)
 
     # -- lyrics ---------------------------------------------------------------
 
@@ -421,8 +453,8 @@ class Player(xbmc.Player):
         # First: stopping the ticker waits for a report it is in the middle of.
         with self._lock:
             if self._item is not None:
-                self._ended = (str(self._item["Id"]), time.monotonic(), self._over)
-            self._over.set()
+                self._ended = (str(self._item["Id"]), time.monotonic(), self._end)
+            self._end.has_come()
         self.segments.reset()
         self._stop_ticker()
         self._stop_late_subtitles()

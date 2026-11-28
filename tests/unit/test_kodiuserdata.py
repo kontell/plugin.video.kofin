@@ -5,7 +5,6 @@ The two announcement shapes are the ones Kodi sends: the nested one from
 """
 
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -298,9 +297,9 @@ def screen(monkeypatch):
     return box
 
 
-def apply_rows(api, payloads, playback_over=lambda item_id: None):
+def apply_rows(api, payloads, playback_end=lambda item_id: None):
     """Each payload as the worker applies it, with nothing queued behind it."""
-    watcher = KodiUserData(api, playback_over)
+    watcher = KodiUserData(api, playback_end)
     jobs = []
     watcher._enqueue = jobs.append
     for payload in payloads:
@@ -311,24 +310,24 @@ def apply_rows(api, payloads, playback_over=lambda item_id: None):
     return api.calls
 
 
-class Over:
-    """A playback's end: set, or set ``after`` so long, or never within a wait.
-    What each wait was asked for is kept."""
+class End:
+    """A playback's end, ``after`` so long or never, of a playback that can
+    have made the changes in ``can``. What was asked of it is kept."""
 
-    def __init__(self, screen, after=None):
+    def __init__(self, screen, after=None, can=(True, None)):
         self.screen = screen
         self.after = after
-        self.waits = []
+        self.can = can
+        self.asked = []
 
-    def is_set(self):
-        return self.after == 0
-
-    def wait(self, timeout):
-        self.waits.append(timeout)
-        if self.after is not None and self.after <= timeout:
+    def made(self, played, wait):
+        self.asked.append((played, wait))
+        if played not in self.can:
+            return False
+        if self.after is not None and self.after <= wait:
             self.screen.clock += self.after
             return True
-        self.screen.clock += timeout
+        self.screen.clock += wait
         return False
 
 
@@ -373,12 +372,12 @@ def test_a_change_the_playbacks_end_follows_is_the_playbacks(screen):
     """Kodi announces what a playback made of the row as it does a mark, and
     then the stop: both its changes wait for the one end."""
     screen.folder = ""
-    over = Over(screen, after=0.3)
+    end = End(screen, after=0.3)
     other = {"file": play_path("jf-2"), "playcount": 1}
     calls = apply_rows(
         RecordingApi(),
         [ROW_WATCHED, ROW_RESET, other],
-        playback_over=lambda item_id: over if item_id == "jf-1" else None,
+        playback_end=lambda item_id: end if item_id == "jf-1" else None,
     )
     assert calls == [("played", "jf-2")]
     assert screen.clock == pytest.approx(100.6)
@@ -387,33 +386,53 @@ def test_a_change_the_playbacks_end_follows_is_the_playbacks(screen):
 def test_a_change_of_a_row_that_plays_on_is_a_viewers(screen):
     """Held once, from when it was heard, however many there are."""
     screen.folder = ""
-    over = Over(screen)
+    end = End(screen)
     calls = apply_rows(
-        RecordingApi(), [ROW_RESET, ROW_WATCHED], playback_over=lambda item_id: over
+        RecordingApi(), [ROW_RESET, ROW_WATCHED], playback_end=lambda item_id: end
     )
     assert calls == [("resume", "jf-1", 0), ("played", "jf-1")]
-    assert over.waits == [kodiuserdata.PLAYBACK_HOLD, 0.0]
+    # Asked as each was heard, and again as it came up.
+    assert end.asked == [
+        (None, 0.0),
+        (True, 0.0),
+        (None, kodiuserdata.PLAYBACK_HOLD),
+        (True, 0.0),
+    ]
 
 
-def test_a_change_of_a_row_that_has_just_ended_is_not_even_queued(screen):
-    watcher = KodiUserData(RecordingApi(), lambda item_id: Over(screen, after=0))
+def test_a_change_the_playback_cannot_have_made_is_a_viewers_at_once(screen):
+    """However soon its end: a mark half way through, and the stop after it."""
+    screen.folder = ""
+    end = End(screen, after=0, can=())
+    calls = apply_rows(
+        RecordingApi(),
+        [ROW_WATCHED, ROW_UNWATCHED, ROW_RESET],
+        playback_end=lambda item_id: end,
+    )
+    assert calls == [("played", "jf-1"), ("unplayed", "jf-1"), ("resume", "jf-1", 0)]
+    assert screen.clock == 100.0
+
+
+def test_a_change_a_playback_that_has_just_ended_made_is_not_even_queued(screen):
+    watcher = KodiUserData(RecordingApi(), lambda item_id: End(screen, after=0))
     watcher.submit_row(ROW_WATCHED)
     assert watcher._worker is None
 
 
-def test_the_real_players_event_is_what_is_waited_on(screen):
-    """A threading.Event, as Player.playback_over hands it."""
+def test_a_change_is_held_by_the_players_own_end(screen):
+    """The real one, as Player.playback_end hands it over."""
+    from kofin.service.player import PlaybackEnd
+
     screen.folder = ""
-    ended, playing = threading.Event(), threading.Event()
-    watcher = KodiUserData(
-        RecordingApi(), lambda item_id: playing if item_id == "jf-1" else None
-    )
+    finishing = {"CurrentPosition": 3500.0, "Runtime": 3600 * 10_000_000}
+    stopped, playing = PlaybackEnd(finishing), PlaybackEnd(finishing)
+    watcher = KodiUserData(RecordingApi(), lambda item_id: playing)
     jobs = []
     watcher._enqueue = jobs.append
     watcher.submit_row(ROW_WATCHED)
     assert jobs == [RowEdit("jf-1", True, 100.0, playing)]
-    ended.set()
-    watcher._apply_row(jobs[0]._replace(over=ended))
+    stopped.has_come()
+    watcher._apply_row(jobs[0]._replace(end=stopped))
     assert watcher.api.calls == []
     screen.clock += kodiuserdata.PLAYBACK_HOLD
     watcher._apply_row(jobs[0])

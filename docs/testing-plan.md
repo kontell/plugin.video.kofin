@@ -470,7 +470,8 @@ Three builds, each a throwaway profile with this build and no synced library unl
 - [PASS] Both: a refused write raised the toast, left the server as it was and asked for no listing.
 - [PASS] Both: a reset in Continue watching took the row out of it.
 - [PASS] Test release: a row with a resume point played from the beginning and stopped after 5 s, and a 12 s film played to its end. A listener beside kofin heard Kodi announce the reset, the play count and the reset; kofin made no call but the playback reports. A mark 5.5 s after the stop was taken.
-- [PASS] Test release: Mark as watched on the row of the video playing behind the list. Both calls were made 2.4 s after the press, the row read right and the video played on; the stop after it made no call.
+- [PASS] Test release: Mark as watched on the row of the video playing behind the list. Half way through it reached the server 0.4 s after the press. In the first minutes, where Kodi's own stop would clear the resume point, it did at 2.3 s and the video played on; the stop after it made no call.
+- [PASS] Test release: the same mark half way through with `Player.Stop` sent straight after it, and an unwatched mark (`Files.SetFileDetails`) 0.3 s after a stop. Both were kept.
 - [PASS] Test release: Mark as watched on a row with a resume point, the mark refused behind the reset. The toast came up and the row was listed again without its resume point.
 - [PASS] Test release, Movies synced: marks on a library row made one outbox write each, with `Files.OnPlayCountChanged` announced for the `/native/` URL beside `VideoLibrary.OnUpdate`.
 - [PASS] Test release: a reset in a listing reached through a library node's `<path>`.
