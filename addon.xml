@@ -108,7 +108,8 @@
     <description lang="zh_CN">播放来自 Jellyfin 服务器的电影、电视剧和音乐。</description>
     <description lang="zh_TW">播放 Jellyfin 伺服器上的電影、影集與音樂。</description>
     <news>v1.0.2
-- A long sync no longer undoes watched marks changed elsewhere in the meantime.</news>
+- A long sync no longer undoes watched marks changed elsewhere in the meantime.
+- On Kodi 23, Kodi's own "Mark as watched" and "Reset resume position" work in the Kofin add-on.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>
