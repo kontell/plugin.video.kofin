@@ -74,13 +74,20 @@ RELIST_POLL = 0.1
 
 class RowEdit(NamedTuple):
     """A change of a listing row, heard at ``heard``; ``played`` is None for a
-    resume reset. ``end`` is the end of the row's playback, None when it has
-    none."""
+    resume reset. ``end`` is that of the playback that would make the change if
+    it ended there, None when none would."""
 
     item_id: str
     played: Optional[bool]
     heard: float = 0.0
     end: Optional[PlaybackEndPort] = None
+
+
+class RowPoint(NamedTuple):
+    """A resume point set on a listing row: where a playback of it stopped."""
+
+    item_id: str
+    position: float
 
 
 Update = tuple[str, int, str, int]
@@ -110,9 +117,9 @@ def parse_update(data: JsonDict) -> Optional[tuple[str, int, str, int]]:
     return kind, kodi_id, str(media), playcount
 
 
-def parse_row(data: JsonDict) -> Optional[RowEdit]:
+def parse_row(data: JsonDict) -> Union[RowEdit, RowPoint, None]:
     """The change a ``Files`` payload makes of a listing row. None for any other
-    file, a resume point set rather than reset, or a malformed payload."""
+    file or a malformed payload."""
     item_id = row_item_id(str(data.get("file") or ""))
     if not item_id:
         return None
@@ -120,9 +127,10 @@ def parse_row(data: JsonDict) -> Optional[RowEdit]:
     if isinstance(playcount, int):
         return RowEdit(item_id, playcount > 0)
     resume = data.get("resume")
-    if isinstance(resume, dict) and resume.get("position") == 0:
-        return RowEdit(item_id, None)
-    return None
+    position = resume.get("position") if isinstance(resume, dict) else None
+    if not isinstance(position, (int, float)):
+        return None
+    return RowPoint(item_id, position) if position > 0 else RowEdit(item_id, None)
 
 
 class KodiUserData:
@@ -158,12 +166,18 @@ class KodiUserData:
     def submit_row(self, data: JsonDict) -> None:
         """Queue a ``Files`` payload; ignores what is no change of a listing
         row, or is one a playback that has just ended made."""
-        edit = parse_row(data)
-        if edit is None:
+        change = parse_row(data)
+        if change is None:
             return
-        end = self._playback_end(edit.item_id)
-        if end is None or not end.made(edit.played, 0.0):
-            self._enqueue(edit._replace(heard=time.monotonic(), end=end))
+        end = self._playback_end(change.item_id)
+        if isinstance(change, RowPoint):
+            if end is not None:
+                end.locate(change.position)
+            return
+        if end is not None and not end.can_make(change.played):
+            end = None
+        if end is None or not end.wait(0.0):
+            self._enqueue(change._replace(heard=time.monotonic(), end=end))
 
     def _enqueue(self, job: Job) -> None:
         with self._lock:
@@ -258,7 +272,7 @@ class KodiUserData:
 
     def _apply_row(self, edit: RowEdit) -> None:
         held = edit.heard + PLAYBACK_HOLD - time.monotonic()
-        if edit.end is not None and edit.end.made(edit.played, max(held, 0.0)):
+        if edit.end is not None and edit.end.wait(max(held, 0.0)):
             LOG.debug("row change of %s is its playback's", edit.item_id)
             return
         LOG.debug("row edit of %s: played=%s", edit.item_id, edit.played)

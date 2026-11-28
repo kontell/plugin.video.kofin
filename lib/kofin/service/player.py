@@ -85,32 +85,42 @@ class PlaybackEnd:
 
     Kodi saves a playback's state as it closes the file and announces it as it
     would a viewer's mark, ahead of the stop it then calls back. What it can
-    save follows from where the playback had got to, and the rest is told by
-    whether the end comes."""
+    save follows from where the playback has got to (``can_make``), and the
+    rest is told by whether the end comes (``wait``)."""
 
     def __init__(self, claim: JsonDict) -> None:
         self._claim = claim
+        self._at: float | None = None
         self._over = threading.Event()
+
+    def locate(self, at: float | None) -> None:
+        """Where Kodi says the playback is, or was as it ended; None once the
+        claim's own position is newer."""
+        self._at = at
 
     def has_come(self) -> None:
         self._over.set()
 
-    def made(self, played: bool | None, wait: float) -> bool:
-        """Whether the playback made a change heard just now: a play counted
-        (``played`` True), or a resume point cleared (None). Waits up to
-        ``wait`` for the end, and only for a change it can have made."""
-        return self._can_make(played) and self._over.wait(wait)
+    def wait(self, seconds: float) -> bool:
+        """Whether the end has come, waiting up to ``seconds`` for it."""
+        return self._over.wait(seconds)
 
-    def _can_make(self, played: bool | None) -> bool:
+    def can_make(self, played: bool | None) -> bool:
+        """Whether a playback that ended here would make the change: a play
+        counted (``played`` True) or a resume point cleared (None). No
+        playback takes a play back (False)."""
         if played is False:
             return False
-        position = float(self._claim.get("CurrentPosition") or 0)
+        earliest = float(self._claim.get("CurrentPosition") or 0)
+        # The claim's position is the last tick's, and the tempo since may be
+        # double.
+        latest = earliest + 2 * PROGRESS_INTERVAL_SECONDS
+        if self._at is not None:
+            earliest = latest = max(earliest, self._at)
         runtime = float(self._claim.get("Runtime") or 0) / 10_000_000
-        # The position is the last tick's, and the tempo since may be double.
-        latest = position + 2 * PROGRESS_INTERVAL_SECONDS
         if latest >= runtime * WATCHED_FRACTION:
             return True
-        return played is None and position < IGNORED_AT_START_SECONDS
+        return played is None and earliest < IGNORED_AT_START_SECONDS
 
 
 KOFIN_LYRICS_ADDON = "script.kofin.lyrics"
@@ -239,16 +249,30 @@ class Player(xbmc.Player):
             return self._item
 
     def playback_end(self, item_id: str) -> PlaybackEnd | None:
-        """The end of the item's playback: the one Kodi is playing, or one
-        that ended a moment ago. None when there is neither, and a change of
-        the item's play state is nobody's but a viewer's."""
+        """The end of the item's playback: the one Kodi is playing, located,
+        or one that ended a moment ago. None when there is neither, and a
+        change of the item's play state is nobody's but a viewer's."""
         with self._lock:
-            if self._item is not None and self._item.get("Id") == item_id:
-                return self._end
+            playing = self._item is not None and self._item.get("Id") == item_id
             ended, when, end = self._ended
+            if playing:
+                end = self._end
+        if playing:
+            at = self._time_now()
+            if at is not None:
+                end.locate(at)
+            return end
         if ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS:
             return end
         return None
+
+    def _time_now(self) -> float | None:
+        """Where Kodi's player is; None once it is stopping. Kodi logs an error
+        for the question when nothing plays, so that is asked first."""
+        try:
+            return float(self.getTime()) if self.isPlaying() else None
+        except RuntimeError:
+            return None
 
     def _take_up(self, claim: JsonDict) -> None:
         """Make ``claim`` the playback reported on."""
@@ -916,6 +940,7 @@ class Player(xbmc.Player):
     def _update_position(self, seconds: float) -> None:
         if self._item is not None and seconds >= 0:
             self._item["CurrentPosition"] = seconds
+            self._end.locate(None)
 
     def _report(self, poster: Any, event: str | None) -> None:
         item = self._item

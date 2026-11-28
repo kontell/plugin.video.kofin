@@ -18,6 +18,7 @@ from kofin.service.kodiuserdata import (
     UPDATE_RESUME,
     KodiUserData,
     RowEdit,
+    RowPoint,
     parse_row,
     parse_update,
 )
@@ -311,23 +312,28 @@ def apply_rows(api, payloads, playback_end=lambda item_id: None):
 
 
 class End:
-    """A playback's end, ``after`` so long or never, of a playback that can
-    have made the changes in ``can``. What was asked of it is kept."""
+    """A playback's end, ``after`` so long or never, of a playback that would
+    make the changes in ``can``. The waits asked of it are kept."""
 
     def __init__(self, screen, after=None, can=(True, None)):
         self.screen = screen
         self.after = after
         self.can = can
-        self.asked = []
+        self.waits = []
+        self.at = None
 
-    def made(self, played, wait):
-        self.asked.append((played, wait))
-        if played not in self.can:
-            return False
-        if self.after is not None and self.after <= wait:
+    def locate(self, at):
+        self.at = at
+
+    def can_make(self, played):
+        return played in self.can
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        if self.after is not None and self.after <= seconds:
             self.screen.clock += self.after
             return True
-        self.screen.clock += wait
+        self.screen.clock += seconds
         return False
 
 
@@ -335,6 +341,8 @@ def test_parse_row_shapes():
     assert parse_row(ROW_WATCHED) == RowEdit("jf-1", True)
     assert parse_row(ROW_UNWATCHED) == RowEdit("jf-1", False)
     assert parse_row(ROW_RESET) == RowEdit("jf-1", None)
+    stopped = {"file": ROW, "resume": {"position": 600.5, "total": 3600.0}}
+    assert parse_row(stopped) == RowPoint("jf-1", 600.5)
 
 
 @pytest.mark.parametrize(
@@ -345,8 +353,7 @@ def test_parse_row_shapes():
         {"playcount": 1},
         {"file": ROW, "resume": {}},
         {"file": ROW, "resume": None},
-        # Where a playback stopped, or a client's own point: not a reset.
-        {"file": ROW, "resume": {"position": 600.0, "total": 3600.0}},
+        {"file": ROW, "resume": {"position": "600"}},
         # A library row's file, a play with a quality of its own, and others'.
         {"file": NATIVE, "playcount": 1},
         {"file": NATIVE, "resume": {"position": 0.0, "total": 0.0}},
@@ -392,12 +399,7 @@ def test_a_change_of_a_row_that_plays_on_is_a_viewers(screen):
     )
     assert calls == [("resume", "jf-1", 0), ("played", "jf-1")]
     # Asked as each was heard, and again as it came up.
-    assert end.asked == [
-        (None, 0.0),
-        (True, 0.0),
-        (None, kodiuserdata.PLAYBACK_HOLD),
-        (True, 0.0),
-    ]
+    assert end.waits == [0.0, 0.0, kodiuserdata.PLAYBACK_HOLD, 0.0]
 
 
 def test_a_change_the_playback_cannot_have_made_is_a_viewers_at_once(screen):
@@ -410,7 +412,33 @@ def test_a_change_the_playback_cannot_have_made_is_a_viewers_at_once(screen):
         playback_end=lambda item_id: end,
     )
     assert calls == [("played", "jf-1"), ("unplayed", "jf-1"), ("resume", "jf-1", 0)]
-    assert screen.clock == 100.0
+    assert end.waits == []
+
+
+def test_whose_a_change_is_stands_from_when_it_was_heard(screen):
+    """By the time it comes up the playback may have run on to its end."""
+    screen.folder = ""
+    end = End(screen, can=())
+    watcher = KodiUserData(RecordingApi(), lambda item_id: end)
+    jobs = []
+    watcher._enqueue = jobs.append
+    watcher.submit_row(ROW_WATCHED)
+    end.can, end.after = (True, None), 0
+    watcher._apply_row(jobs[0])
+    assert watcher.api.calls == [("played", "jf-1")]
+
+
+def test_the_resume_point_a_playback_leaves_says_where_it_stopped(screen):
+    """Kodi announces it ahead of what comes after the stop. It is no edit
+    itself, whoever set it."""
+    end = End(screen)
+    watcher = KodiUserData(
+        RecordingApi(), lambda item_id: end if item_id == "jf-1" else None
+    )
+    for row in (ROW, play_path("jf-2")):
+        watcher.submit_row({"file": row, "resume": {"position": 655.6, "total": 733.0}})
+    assert end.at == 655.6
+    assert watcher._worker is None
 
 
 def test_a_change_a_playback_that_has_just_ended_made_is_not_even_queued(screen):

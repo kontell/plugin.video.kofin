@@ -1137,9 +1137,9 @@ What remains is kofin's own:
     announced beside the `OnUpdate` the outbox already takes.
   - Kodi announces a playback's own changes in the same words, a finished play and a stop inside
     its first three minutes both as a reset to 0, ahead of the stop's callback. A change is the
-    playback's only if the playback had got to where Kodi makes it, which is nowhere for an
-    unwatched mark, and is over within a moment of it (`player.PlaybackEnd`, `PLAYBACK_HOLD`).
-    Any other is a viewer's, on a row that is playing too.
+    playback's only if the playback had got to where Kodi makes it as the change was heard, which
+    is nowhere for an unwatched mark, and is over within a moment of it (`player.PlaybackEnd`,
+    `PLAYBACK_HOLD`). Any other is a viewer's, on a row that is playing too.
   - The edit is the server call alone. `kodirpc.clear_resume_bookmark` is itself announced as a
     reset, so a handler that ran `actions.reset_resume` would answer itself for ever.
   - Kodi lists the container again before the announcement is heard, and drops a

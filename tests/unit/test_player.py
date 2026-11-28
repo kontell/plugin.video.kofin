@@ -140,11 +140,11 @@ def test_the_end_of_an_items_playback_is_there_until_it_settles(monkeypatch):
     queue_item()
     player.onPlayBackStarted()
     end = player.playback_end("m1")
-    assert not end.made(True, 0)
+    assert not end.wait(0)
     assert player.playback_end("m2") is None
 
     player.onPlayBackStopped()
-    assert end.made(True, 0)
+    assert end.wait(0)
     clock[0] += PLAY_STATE_SETTLE_SECONDS - 0.1
     assert player.playback_end("m1") is end
     assert player.playback_end("m2") is None
@@ -162,12 +162,12 @@ def test_the_next_playback_ends_the_one_before_it(monkeypatch):
     queue_item(Id="m2")
     player.onPlayBackStarted()
     second = player.playback_end("m2")
-    assert first.made(True, 0) and not second.made(True, 0)
+    assert first.wait(0) and not second.wait(0)
     assert player.playback_end("m1") is first
 
     queue_item(Id="m2")
     player.onPlayBackStarted()
-    assert second.made(True, 0) and not player.playback_end("m2").made(True, 0)
+    assert second.wait(0) and not player.playback_end("m2").wait(0)
 
 
 def test_a_playbacks_end_has_come_before_its_ticker_is_waited_for(monkeypatch):
@@ -180,29 +180,37 @@ def test_a_playbacks_end_has_come_before_its_ticker_is_waited_for(monkeypatch):
     monkeypatch.setattr(
         player,
         "_stop_ticker",
-        lambda: found.append((end.made(True, 0), player.playback_end("m1") is end)),
+        lambda: found.append((end.wait(0), player.playback_end("m1") is end)),
     )
     player.onPlayBackEnded()
     assert found == [(True, True)]
 
 
 @pytest.mark.parametrize(
-    "position,runtime,counts,clears",
+    "position,at,runtime,counts,clears",
     [
-        (0.0, 3600, False, True),
-        (179.0, 3600, False, True),
-        (180.0, 3600, False, False),
-        (1800.0, 3600, False, False),
-        # 0.9 of it is 3240, which the last tick may already be short of.
-        (3219.0, 3600, False, False),
-        (3220.0, 3600, True, True),
-        (3600.0, 3600, True, True),
-        (150.0, 160, True, True),
-        (500.0, 0, True, True),  # no telling how far that is
+        # By the last tick alone, which the play may be twenty seconds past.
+        (0.0, None, 3600, False, True),
+        (179.0, None, 3600, False, True),
+        (180.0, None, 3600, False, False),
+        (1800.0, None, 3600, False, False),
+        (3219.0, None, 3600, False, False),
+        (3220.0, None, 3600, True, True),
+        (3600.0, None, 3600, True, True),
+        (150.0, None, 160, True, True),
+        (500.0, None, 0, True, True),  # no telling how far that is
+        # By Kodi's own word, exactly.
+        (175.0, 181.0, 3600, False, False),
+        (175.0, 179.0, 3600, False, True),
+        (3220.0, 3220.0, 3600, False, False),
+        (3235.0, 3239.0, 3600, False, False),
+        (3235.0, 3240.0, 3600, True, True),
+        # A player that is closing may answer nothing like where it was.
+        (3590.0, 0.0, 3600, True, True),
     ],
 )
-def test_what_a_playback_can_have_made_follows_from_where_it_had_got_to(
-    position, runtime, counts, clears
+def test_what_a_playback_would_make_follows_from_where_it_has_got_to(
+    position, at, runtime, counts, clears
 ):
     """Kodi counts a play that reached its end and clears the resume point of
     one that did or was stopped in its first minutes. It never takes a play
@@ -210,38 +218,41 @@ def test_what_a_playback_can_have_made_follows_from_where_it_had_got_to(
     claim = {"CurrentPosition": 0.0, "Runtime": runtime * 10_000_000}
     end = PlaybackEnd(claim)
     claim["CurrentPosition"] = position  # as the ticker moves it
-    end.has_come()
-    assert end.made(True, 0) is counts
-    assert end.made(None, 0) is clears
-    assert end.made(False, 0) is False
+    end.locate(at)
+    assert end.can_make(True) is counts
+    assert end.can_make(None) is clears
+    assert end.can_make(False) is False
 
 
-def test_the_players_end_follows_its_claims_position(monkeypatch):
+def test_the_players_end_is_where_kodi_says_the_playback_is(monkeypatch):
     player, _api = make_player(monkeypatch)
-    queue_item(CurrentPosition=1800.0, Runtime=3600 * 10_000_000)
+    queue_item(CurrentPosition=3220.0, Runtime=3600 * 10_000_000)
     player.onPlayBackStarted()
-    end = player.playback_end("m1")
-    player.onPlayBackSeek(3400 * 1000, 0)
+    # Paused just short of nine tenths: by the last tick it may be past them.
+    monkeypatch.setattr(player, "isPlaying", lambda: True)
+    monkeypatch.setattr(player, "getTime", lambda: 3220.0)
+    assert not player.playback_end("m1").can_make(True)
+
+    def nothing():
+        raise RuntimeError("Kodi is not playing any media file")
+
+    # Closing, Kodi has no word since: the last one stands until a tick's.
+    monkeypatch.setattr(player, "getTime", nothing)
+    assert not player.playback_end("m1").can_make(True)
+    player._update_position(3221.0)
+    assert player.playback_end("m1").can_make(True)
+
+    # Kodi logs an error for the time of a player that is gone: not asked.
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
+    monkeypatch.setattr(player, "getTime", lambda: pytest.fail("asked"))
+    assert player.playback_end("m1").can_make(True)
+
+    # The resume point it leaves is where it ended, before the stop and after.
+    player.playback_end("m1").locate(3225.0)
+    assert not player.playback_end("m1").can_make(True)
     player.onPlayBackStopped()
-    assert end.made(True, 0)
-
-    queue_item(CurrentPosition=1800.0, Runtime=3600 * 10_000_000)
-    player.onPlayBackStarted()
-    end = player.playback_end("m1")
-    player.onPlayBackStopped()
-    assert not end.made(True, 0) and not end.made(None, 0)
-
-
-def test_an_end_is_waited_for_only_by_a_change_it_could_explain():
-    waits = []
-    end = PlaybackEnd({"CurrentPosition": 1800.0, "Runtime": 3600 * 10_000_000})
-    end._over = SimpleNamespace(wait=lambda seconds: waits.append(seconds) or True)
-    assert not end.made(True, 2.0) and not end.made(None, 2.0)
-    assert not end.made(False, 2.0)
-    assert waits == []
-    end._claim["CurrentPosition"] = 3400.0
-    assert end.made(True, 2.0)
-    assert waits == [2.0]
+    assert not player.playback_end("m1").can_make(True)
+    assert not player.playback_end("m1").can_make(None)
 
 
 def test_claim_and_report_lifecycle(monkeypatch):
