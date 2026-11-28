@@ -1790,6 +1790,12 @@ class Store(Catalogue):
         return bool(expected == value)
 
     def local(self, item_id: str, values: dict[str, Any]) -> None:
+        """Queue the viewer's edit of Kodi's row for the server.
+
+        The row holds the edit from now on, so the acknowledgement takes it
+        and the expectation of kofin's last write goes: the viewer's next
+        edit is a change from this one (patch.local_edits), even one back to
+        what kofin last wrote."""
         with Database() as db:
             self._prepare(db.cursor)
             db.cursor.execute("BEGIN IMMEDIATE")
@@ -1802,6 +1808,25 @@ class Store(Catalogue):
             db.cursor.execute(
                 "INSERT OR REPLACE INTO api_local_userdata VALUES (?,?,?)",
                 (self.namespace, item_id, encode(payload)),
+            )
+            native = db.cursor.execute(
+                "SELECT applied FROM api_native WHERE namespace=? AND item_id=?",
+                (self.namespace, item_id),
+            ).fetchone()
+            applied = json.loads(native[0]) if native and native[0] else {}
+            userdata = applied.get("userdata")
+            if isinstance(userdata, dict):
+                if "playcount" in values:
+                    userdata["playcount"] = values["playcount"]
+                if "position" in values and isinstance(userdata.get("resume"), dict):
+                    userdata["resume"]["position"] = values["position"]
+                db.cursor.execute(
+                    "UPDATE api_native SET applied=? WHERE namespace=? AND item_id=?",
+                    (encode(applied), self.namespace, item_id),
+                )
+            db.cursor.execute(
+                "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
+                (self.namespace, item_id),
             )
         _written()
 

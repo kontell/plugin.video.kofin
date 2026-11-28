@@ -1455,6 +1455,30 @@ def test_a_viewers_unmark_in_kodi_reaches_the_outbox(store, backend, kodi, monke
     assert kodi.rows["Movie"][native_id]["playcount"] == 0
 
 
+def test_a_viewers_unmark_and_quick_mark_again_both_reach_the_outbox(
+    store, backend, kodi, monkeypatch
+):
+    """The mark goes back on in Kodi once the unmark has reached the server,
+    before any pass has written the server's state: the row is back where
+    kofin last wrote it, and the mark is still the viewer's."""
+    store.publish([movie(UserData=PLAYED)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    kodi.rows["Movie"][native_id]["playcount"] = 0
+    _announce(store, monkeypatch, native_id, 0)
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 0})]
+    # Delivered: the server's answer comes back, and the outbox lets go.
+    store.local_done("a", {"playcount": 0})
+    store.publish([movie(UserData=UNPLAYED)])
+
+    kodi.rows["Movie"][native_id]["playcount"] = 1
+    _announce(store, monkeypatch, native_id, 1)
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 1})]
+    assert kodi.rows["Movie"][native_id]["playcount"] == 1
+
+
 def test_snapshot_pin_survives_interrupted_scan(store, backend, kodi, monkeypatch):
     store.publish([movie()], library=LIB)
     scan = backend.scan
