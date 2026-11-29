@@ -429,5 +429,6 @@
   "#30894": "Ja no és al servidor",
   "#30895": "%s ja no és al servidor i s'ha eliminat de la biblioteca",
   "#30896": "Les biblioteques sincronitzades es mantenen a Kodi fins que tornis a iniciar sessió; un altre compte les elimina.",
-  "#30897": "S'han posat a la cua %s de %s pistes"
+  "#30897": "S'han posat a la cua %s de %s pistes",
+  "#30900": "Entrades de vist i de represa de Kodi al complement Kofin"
 }

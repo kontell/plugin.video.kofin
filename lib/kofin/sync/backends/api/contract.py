@@ -6,13 +6,13 @@ onwards): a Kodi short of it keeps native sync off and the report says why.
 A *feature* is what a newer Kodi may offer beyond it, named so the rest of
 the add-on can ask for it by name (``capabilities.features``): each is a set
 of probes of the same kinds the baseline uses -- a JSON-RPC method and its
-parameters, the values of a field enum, a Python method on an info tag or a
-stream detail class, a system add-on's version -- and is on only while every
-probe passes. Two features stand for behaviour Kodi cannot be asked about
-and are probed by proxy, named in ``requirements.json``: ``asset_clean``
-(kontell/xbmc #1, #2 and #10, by the ``xbmc.python`` version the change set
-raises) and ``tempo`` (the tempo set, by the ``correction`` flag #38 adds to
-``Player.SetTempo``).
+parameters, a JSON-RPC notification, the values of a field enum, a Python
+method on an info tag or a stream detail class, a system add-on's version --
+and is on only while every probe passes. Two features stand for behaviour
+Kodi cannot be asked about and are probed by proxy, named in
+``requirements.json``: ``asset_clean`` (kontell/xbmc #1, #2 and #10, by the
+``xbmc.python`` version the change set raises) and ``tempo`` (the tempo set,
+by the ``correction`` flag #38 adds to ``Player.SetTempo``).
 """
 
 from typing import Any
@@ -50,6 +50,14 @@ def _check_methods(
                 errors.append("missing parameter " + method + "." + name)
             elif required and not set(required).issubset(actual[name].get("enums", [])):
                 errors.append("missing enum values " + method + "." + name)
+
+
+def _check_notifications(
+    capture: dict[str, Any], notifications: list[str], errors: list[str]
+) -> None:
+    for name in notifications:
+        if name not in capture.get("notifications", {}):
+            errors.append("missing notification " + name)
 
 
 def _check_python(
@@ -94,6 +102,7 @@ def check(
         reasons: list[str] = []
         _check_addons(capture, probes.get("system_addons", {}), reasons)
         _check_methods(capture, probes.get("methods", {}), reasons)
+        _check_notifications(capture, probes.get("notifications", []), reasons)
         _check_python(capture, probes.get("python", {}), reasons)
         _check_fields(capture, probes.get("fields", {}), reasons)
         features[name] = not reasons

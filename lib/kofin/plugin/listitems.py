@@ -13,7 +13,7 @@ import xbmcgui
 
 from kofin.core import settings
 from kofin.core.log import Logger
-from kofin.core.urls import plugin_url
+from kofin.core.urls import play_path, plugin_url
 
 LOG = Logger(__name__)
 
@@ -68,14 +68,6 @@ def is_folder(item: JsonDict) -> bool:
     if item.get("Type") in PLAYABLE_TYPES:
         return False
     return bool(item.get("IsFolder")) or item.get("Type") in FOLDER_TYPES
-
-
-def play_path(item_id: str) -> str:
-    """The playback URL of an item — one spelling, because Kodi keys what it
-    remembers about a plugin row (its resume bookmark, its play count) on this
-    exact string, and the reset that clears the bookmark has to name it
-    identically (actions.reset_resume)."""
-    return plugin_url({"mode": "play", "id": item_id})
 
 
 def path_for(item: JsonDict) -> str:

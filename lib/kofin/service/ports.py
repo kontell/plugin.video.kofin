@@ -51,6 +51,16 @@ class LibraryPort(Protocol):
     def refresh_libraries(self) -> None: ...
 
 
+class PlaybackEndPort(Protocol):
+    """What tells a playback's own changes of a row from a viewer's."""
+
+    def locate(self, at: Optional[float]) -> None: ...
+
+    def can_make(self, played: Optional[bool]) -> bool: ...
+
+    def wait(self, seconds: float) -> bool: ...
+
+
 class DownloadsPort(Protocol):
     """What the service drives on the download manager."""
 

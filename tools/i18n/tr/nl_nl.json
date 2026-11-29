@@ -429,5 +429,6 @@
   "#30894": "Niet meer op de server",
   "#30895": "%s staat niet meer op de server en is uit de bibliotheek verwijderd",
   "#30896": "De gesynchroniseerde bibliotheken blijven in Kodi tot je opnieuw inlogt; een ander account verwijdert ze.",
-  "#30897": "%s van %s nummers in de wachtrij gezet"
+  "#30897": "%s van %s nummers in de wachtrij gezet",
+  "#30900": "Kodi's opties voor bekeken en hervatten in de Kofin-add-on"
 }

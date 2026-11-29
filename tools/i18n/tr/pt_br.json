@@ -429,5 +429,6 @@
   "#30894": "Não está mais no servidor",
   "#30895": "A biblioteca %s não está mais no servidor e foi removida do Kodi",
   "#30896": "As bibliotecas sincronizadas ficam no Kodi até você entrar de novo; outra conta as remove.",
-  "#30897": "%s de %s faixas na fila"
+  "#30897": "%s de %s faixas na fila",
+  "#30900": "Entradas de assistido e retomada do Kodi no complemento Kofin"
 }

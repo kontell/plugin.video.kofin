@@ -3,6 +3,7 @@ import sys
 import pytest
 
 from kofin.plugin import context
+from kofin.sync.backends.api import capabilities
 from tests.unit.fakes import FakeApi
 
 
@@ -237,6 +238,33 @@ def test_manage_options_reset_is_for_kofins_own_video_rows(monkeypatch):
     modes = [params["mode"] for _, params in _options(monkeypatch, book, False)]
     assert "resetresume" not in modes
     assert "watched" in modes
+
+
+@pytest.mark.parametrize("announced", [True, False])
+def test_manage_options_leave_a_videos_marks_to_kodi_where_it_announces_them(
+    monkeypatch, announced
+):
+    """With the file_events feature the service forwards Kodi's own entries
+    on a listing row; without it nothing hears them, and the menu has both."""
+    monkeypatch.setattr(capabilities, "has", lambda name: announced)
+    assert "file_events" in capabilities.FEATURES
+    in_progress = {"PlaybackPositionTicks": 300 * 10_000_000}
+    for item_type in sorted(context.RESUMABLE_TYPES):
+        item = {"Id": "i1", "Type": item_type, "UserData": in_progress}
+        modes = {params["mode"] for _, params in _options(monkeypatch, item, False)}
+        assert modes.isdisjoint({"watched", "resetresume"}) == announced, item_type
+        played = {"Id": "i1", "Type": item_type, "UserData": {"Played": True}}
+        modes = {params["mode"] for _, params in _options(monkeypatch, played, False)}
+        assert ("unwatched" in modes) != announced, item_type
+
+
+def test_manage_options_keep_the_watched_toggle_kodi_has_no_entry_for(monkeypatch):
+    """Kodi offers no watched entry on a plugin's folder, nor on a song."""
+    monkeypatch.setattr(capabilities, "has", lambda name: True)
+    for item_type in sorted(context.WATCHED_TYPES - context.RESUMABLE_TYPES):
+        item = {"Id": "i1", "Type": item_type, "UserData": {}}
+        modes = {params["mode"] for _, params in _options(monkeypatch, item, False)}
+        assert "watched" in modes, item_type
 
 
 # --- play all / shuffle -------------------------------------------------------

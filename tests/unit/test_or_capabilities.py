@@ -125,6 +125,9 @@ def test_each_feature_turns_on_by_its_own_probes(capture, contract):
     changed["python_music_methods"]["setDateAdded"] = True
     changed["system_addons"]["xbmc.python"] = "3.2.0"
     methods["Player.SetTempo"] = {"params": [{"name": "tempo"}, {"name": "correction"}]}
+    changed["notifications"] = {"Files.OnPlayCountChanged": {}}
+    assert check(changed, contract)["features"]["file_events"] is False
+    changed["notifications"]["Files.OnResumePointChanged"] = {}
     result = check(changed, contract)
     assert all(result["features"].values()), result["missing"]
     assert result["missing"] == {}

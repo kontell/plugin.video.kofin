@@ -5,20 +5,34 @@ The two announcement shapes are the ones Kodi sends: the nested one from
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from kofin.core import state
+from kofin.core.http import JellyfinError
+from kofin.core.urls import play_path
 from kofin.service import kodiuserdata
 from kofin.service.kodiuserdata import (
     UPDATE_PLAYCOUNT,
     UPDATE_RESUME,
     KodiUserData,
+    RowEdit,
+    RowPoint,
+    parse_row,
     parse_update,
 )
 
 MARK_WATCHED = {"item": {"id": 5910, "type": "episode"}, "playcount": 1}
 MARK_UNWATCHED = {"item": {"id": 5910, "type": "episode"}, "playcount": 0}
 RESET_RESUME = {"id": 5910, "type": "episode"}
+
+# The same three on a row of kofin's own listings, which Kodi names by its URL.
+ROW = play_path("jf-1")
+NATIVE = "plugin://plugin.video.kofin/native/key/lib/movies/m1/?mode=play&id=jf-1"
+ROW_WATCHED = {"file": ROW, "playcount": 1}
+ROW_UNWATCHED = {"file": ROW, "playcount": 0}
+ROW_RESET = {"file": ROW, "resume": {"position": 0.0, "total": 0.0}}
 
 
 class RecordingApi:
@@ -249,3 +263,338 @@ def test_rows_kofin_did_not_sync_are_left_alone(outbox):
     foreign = {"item": {"id": 4242, "type": "movie"}, "playcount": 1}
     drain(RecordingApi(), [foreign])
     assert outbox.edits == []
+
+
+# --- rows of kofin's own listings --------------------------------------------
+
+
+class Screen:
+    """The container on screen, as the infolabels read it: the listing's stamp
+    ("" while it loads), one value a poll."""
+
+    def __init__(self, folder=ROW, stamps=()):
+        self.folder = folder
+        self.stamps = list(stamps)
+        self.clock = 100.0
+        self.refreshes = []
+
+    def label(self, name):
+        if name == "Container.FolderPath":
+            return self.folder
+        assert name == "Container.Property(%s)" % state.PROP_LISTED
+        return self.stamps.pop(0) if self.stamps else ""
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    box = Screen()
+    monkeypatch.setattr("xbmc.getInfoLabel", box.label)
+    monkeypatch.setattr("xbmc.executebuiltin", box.refreshes.append)
+    clock = SimpleNamespace(sleep=box.sleep, monotonic=lambda: box.clock)
+    monkeypatch.setattr(kodiuserdata, "time", clock)
+    return box
+
+
+def apply_rows(api, payloads, playback_end=lambda item_id: None):
+    """Each payload as the worker applies it, with nothing queued behind it."""
+    watcher = KodiUserData(api, playback_end)
+    jobs = []
+    watcher._enqueue = jobs.append
+    for payload in payloads:
+        watcher.submit_row(payload)
+    for job in jobs:
+        watcher._apply_row(job)
+        watcher._relist()
+    return api.calls
+
+
+class End:
+    """A playback's end, ``after`` so long or never, of a playback that would
+    make the changes in ``can``. The waits asked of it are kept."""
+
+    def __init__(self, screen, after=None, can=(True, None)):
+        self.screen = screen
+        self.after = after
+        self.can = can
+        self.waits = []
+        self.at = None
+
+    def locate(self, at):
+        self.at = at
+
+    def can_make(self, played):
+        return played in self.can
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        if self.after is not None and self.after <= seconds:
+            self.screen.clock += self.after
+            return True
+        self.screen.clock += seconds
+        return False
+
+
+def test_parse_row_shapes():
+    assert parse_row(ROW_WATCHED) == RowEdit("jf-1", True)
+    assert parse_row(ROW_UNWATCHED) == RowEdit("jf-1", False)
+    assert parse_row(ROW_RESET) == RowEdit("jf-1", None)
+    stopped = {"file": ROW, "resume": {"position": 600.5, "total": 3600.0}}
+    assert parse_row(stopped) == RowPoint("jf-1", 600.5)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"file": ROW},
+        {"playcount": 1},
+        {"file": ROW, "resume": {}},
+        {"file": ROW, "resume": None},
+        {"file": ROW, "resume": {"position": "600"}},
+        # A library row's file, a play with a quality of its own, and others'.
+        {"file": NATIVE, "playcount": 1},
+        {"file": NATIVE, "resume": {"position": 0.0, "total": 0.0}},
+        {"file": ROW + "&transcode=1", "playcount": 1},
+        {"file": "plugin://plugin.video.other/?mode=play&id=jf-1", "playcount": 1},
+        {"file": "smb://server/film.mkv", "playcount": 1},
+    ],
+)
+def test_parse_row_ignores_what_is_no_edit_of_a_row(payload):
+    assert parse_row(payload) is None
+
+
+def test_a_rows_marks_go_to_the_server(screen):
+    screen.folder = ""
+    assert apply_rows(RecordingApi(), [ROW_WATCHED, ROW_UNWATCHED, ROW_RESET]) == [
+        ("played", "jf-1"),
+        ("unplayed", "jf-1"),
+        ("resume", "jf-1", 0),
+    ]
+
+
+def test_a_change_the_playbacks_end_follows_is_the_playbacks(screen):
+    """Kodi announces what a playback made of the row as it does a mark, and
+    then the stop: both its changes wait for the one end."""
+    screen.folder = ""
+    end = End(screen, after=0.3)
+    other = {"file": play_path("jf-2"), "playcount": 1}
+    calls = apply_rows(
+        RecordingApi(),
+        [ROW_WATCHED, ROW_RESET, other],
+        playback_end=lambda item_id: end if item_id == "jf-1" else None,
+    )
+    assert calls == [("played", "jf-2")]
+    assert screen.clock == pytest.approx(100.6)
+
+
+def test_a_change_of_a_row_that_plays_on_is_a_viewers(screen):
+    """Held once, from when it was heard, however many there are."""
+    screen.folder = ""
+    end = End(screen)
+    calls = apply_rows(
+        RecordingApi(), [ROW_RESET, ROW_WATCHED], playback_end=lambda item_id: end
+    )
+    assert calls == [("resume", "jf-1", 0), ("played", "jf-1")]
+    # Asked as each was heard, and again as it came up.
+    assert end.waits == [0.0, 0.0, kodiuserdata.PLAYBACK_HOLD, 0.0]
+
+
+def test_a_change_the_playback_cannot_have_made_is_a_viewers_at_once(screen):
+    """However soon its end: a mark half way through, and the stop after it."""
+    screen.folder = ""
+    end = End(screen, after=0, can=())
+    calls = apply_rows(
+        RecordingApi(),
+        [ROW_WATCHED, ROW_UNWATCHED, ROW_RESET],
+        playback_end=lambda item_id: end,
+    )
+    assert calls == [("played", "jf-1"), ("unplayed", "jf-1"), ("resume", "jf-1", 0)]
+    assert end.waits == []
+
+
+def test_whose_a_change_is_stands_from_when_it_was_heard(screen):
+    """By the time it comes up the playback may have run on to its end."""
+    screen.folder = ""
+    end = End(screen, can=())
+    watcher = KodiUserData(RecordingApi(), lambda item_id: end)
+    jobs = []
+    watcher._enqueue = jobs.append
+    watcher.submit_row(ROW_WATCHED)
+    end.can, end.after = (True, None), 0
+    watcher._apply_row(jobs[0])
+    assert watcher.api.calls == [("played", "jf-1")]
+
+
+def test_the_resume_point_a_playback_leaves_says_where_it_stopped(screen):
+    """Kodi announces it ahead of what comes after the stop. It is no edit
+    itself, whoever set it."""
+    end = End(screen)
+    watcher = KodiUserData(
+        RecordingApi(), lambda item_id: end if item_id == "jf-1" else None
+    )
+    for row in (ROW, play_path("jf-2")):
+        watcher.submit_row({"file": row, "resume": {"position": 655.6, "total": 733.0}})
+    assert end.at == 655.6
+    assert watcher._worker is None
+
+
+def test_a_change_a_playback_that_has_just_ended_made_is_not_even_queued(screen):
+    watcher = KodiUserData(RecordingApi(), lambda item_id: End(screen, after=0))
+    watcher.submit_row(ROW_WATCHED)
+    assert watcher._worker is None
+
+
+def test_a_change_is_held_by_the_players_own_end(screen):
+    """The real one, as Player.playback_end hands it over."""
+    from kofin.service.player import PlaybackEnd
+
+    screen.folder = ""
+    finishing = {"CurrentPosition": 3500.0, "Runtime": 3600 * 10_000_000}
+    stopped, playing = PlaybackEnd(finishing), PlaybackEnd(finishing)
+    watcher = KodiUserData(RecordingApi(), lambda item_id: playing)
+    jobs = []
+    watcher._enqueue = jobs.append
+    watcher.submit_row(ROW_WATCHED)
+    assert jobs == [RowEdit("jf-1", True, 100.0, playing)]
+    stopped.has_come()
+    watcher._apply_row(jobs[0]._replace(end=stopped))
+    assert watcher.api.calls == []
+    screen.clock += kodiuserdata.PLAYBACK_HOLD
+    watcher._apply_row(jobs[0])
+    assert watcher.api.calls == [("played", "jf-1")]
+
+
+def test_a_mark_the_server_refuses_says_so_and_lists_nothing_again(screen, monkeypatch):
+    class Refusing(RecordingApi):
+        def mark_played(self, item_id):
+            raise JellyfinError("away")
+
+    toasts = []
+    monkeypatch.setattr(kodiuserdata.toast, "show", lambda *args: toasts.append(args))
+    screen.stamps = ["50.0"]
+    apply_rows(Refusing(), [ROW_WATCHED])
+    assert len(toasts) == 1
+    assert screen.refreshes == []
+    assert screen.stamps == ["50.0"]  # not even looked at
+
+
+def test_the_worker_takes_rows_and_library_updates_alike(outbox, kodi_resume, screen):
+    outbox.written["jf-ep-1"] = 0
+    kodi_resume["playcount"] = 1
+    api = RecordingApi()
+    watcher = KodiUserData(api)
+    watcher.submit_row(ROW_WATCHED)
+    watcher.submit(MARK_WATCHED)
+    watcher.submit_row(ROW_RESET)
+    watcher.stop()
+    assert api.calls == [("played", "jf-1"), ("resume", "jf-1", 0)]
+    assert outbox.edits == [("jf-ep-1", {"playcount": 1})]
+
+
+def test_a_listing_asked_for_before_the_mark_is_asked_for_again(screen):
+    screen.stamps = ["99.9"]
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == ["Container.Refresh"]
+
+
+def test_a_listing_that_has_the_mark_stands(screen):
+    screen.stamps = ["100.0"]
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == []
+
+
+def test_a_listing_that_is_loading_is_waited_for(screen):
+    """Kodi drops a refresh it is given while the container loads."""
+    screen.stamps = ["", "", "", "99.9"]
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == ["Container.Refresh"]
+    assert screen.clock == pytest.approx(100.0 + 3 * kodiuserdata.RELIST_POLL)
+
+    screen.stamps = ["", "", "999.0"]
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == ["Container.Refresh"]
+
+
+def test_a_container_that_never_names_its_listing_is_left_alone(screen):
+    """A search that asked the viewer for its term would ask again."""
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == []
+    assert screen.clock >= 100.0 + kodiuserdata.RELIST_WAIT
+
+
+@pytest.mark.parametrize("folder", ["", "videodb://movies/", "plugin://other/"])
+def test_no_container_of_anyone_elses_is_listed_again(screen, folder):
+    screen.folder = folder
+    screen.stamps = ["1.0"]
+    apply_rows(RecordingApi(), [ROW_WATCHED])
+    assert screen.refreshes == []
+    assert screen.clock == 100.0
+
+
+def test_only_the_last_of_several_marks_lists_again(screen):
+    """Marking a row with a resume point watched announces two changes."""
+    screen.stamps = ["99.9"]
+    api = RecordingApi()
+    watcher = KodiUserData(api)
+    jobs = []
+    watcher._enqueue = jobs.append
+    watcher.submit_row(ROW_RESET)
+    watcher.submit_row(ROW_WATCHED)
+    watcher._queue.put(jobs[1])
+    watcher._apply_row(jobs[0])
+    watcher._relist()
+    assert screen.refreshes == []
+    watcher._queue.get()
+    watcher._apply_row(jobs[1])
+    watcher._relist()
+    assert screen.refreshes == ["Container.Refresh"]
+    assert api.calls == [("resume", "jf-1", 0), ("played", "jf-1")]
+
+
+def test_a_refresh_is_owed_once(screen):
+    screen.stamps = ["99.9", "99.9"]
+    watcher = KodiUserData(RecordingApi())
+    watcher._apply_row(RowEdit("jf-1", True))
+    watcher._relist()
+    watcher._relist()
+    assert screen.refreshes == ["Container.Refresh"]
+
+
+@pytest.mark.parametrize(
+    "second", [ROW_WATCHED, MARK_WATCHED], ids=["a refused mark", "a library update"]
+)
+def test_a_refresh_one_edit_is_owed_outlives_the_next_job(
+    screen, monkeypatch, outbox, kodi_resume, second
+):
+    """The reset went through; the job behind it lists nothing itself."""
+
+    class RefusingMarks(RecordingApi):
+        def mark_played(self, item_id):
+            raise JellyfinError("away")
+
+    monkeypatch.setattr(kodiuserdata.toast, "show", lambda *args: None)
+    screen.stamps = ["99.9"]
+    api = RefusingMarks()
+    watcher = KodiUserData(api)
+    watcher._enqueue = watcher._queue.put
+    watcher.submit_row(ROW_RESET)
+    (watcher.submit if second is MARK_WATCHED else watcher.submit_row)(second)
+
+    class Drained(Exception):
+        pass
+
+    # The worker's own loop, up to the job it would wait for.
+    def get(block=True):
+        if watcher._queue.empty():
+            raise Drained
+        return take()
+
+    take = watcher._queue.get
+    monkeypatch.setattr(watcher._queue, "get", get)
+    with pytest.raises(Drained):
+        watcher._run()
+    assert api.calls == [("resume", "jf-1", 0)]
+    assert screen.refreshes == ["Container.Refresh"]

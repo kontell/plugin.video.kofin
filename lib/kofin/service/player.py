@@ -47,6 +47,13 @@ LIVE_SWEEP_SECONDS = 15.0
 # before calling the playback foreign.
 BACKFILL_GRACE_SECONDS = 3.0
 
+# How long after a playback ended a change of its item's play state can still
+# be that playback's (Player.playback_end).
+PLAY_STATE_SETTLE_SECONDS = 1.0
+# Kodi clears the resume point of a play stopped before this
+# (ignoresecondsatstart).
+IGNORED_AT_START_SECONDS = 180.0
+
 # How far into an item counts as having watched it, for the
 # ``deleteAfterWatching`` offer. Jellyfin's own played threshold.
 WATCHED_FRACTION = 0.9
@@ -70,6 +77,50 @@ def watched_to_end(item: JsonDict) -> bool:
     if runtime <= 0:
         return False
     return float(item.get("CurrentPosition") or 0) >= runtime * WATCHED_FRACTION
+
+
+class PlaybackEnd:
+    """The end of a claimed playback, which tells the changes of its item's
+    play state the playback made from a viewer's.
+
+    Kodi saves a playback's state as it closes the file and announces it as it
+    would a viewer's mark, ahead of the stop it then calls back. What it can
+    save follows from where the playback has got to (``can_make``), and the
+    rest is told by whether the end comes (``wait``)."""
+
+    def __init__(self, claim: JsonDict) -> None:
+        self._claim = claim
+        self._at: float | None = None
+        self._over = threading.Event()
+
+    def locate(self, at: float | None) -> None:
+        """Where Kodi says the playback is, or was as it ended; None once the
+        claim's own position is newer."""
+        self._at = at
+
+    def has_come(self) -> None:
+        self._over.set()
+
+    def wait(self, seconds: float) -> bool:
+        """Whether the end has come, waiting up to ``seconds`` for it."""
+        return self._over.wait(seconds)
+
+    def can_make(self, played: bool | None) -> bool:
+        """Whether a playback that ended here would make the change: a play
+        counted (``played`` True) or a resume point cleared (None). No
+        playback takes a play back (False)."""
+        if played is False:
+            return False
+        earliest = float(self._claim.get("CurrentPosition") or 0)
+        # The claim's position is the last tick's, and the tempo since may be
+        # double.
+        latest = earliest + 2 * PROGRESS_INTERVAL_SECONDS
+        if self._at is not None:
+            earliest = latest = max(earliest, self._at)
+        runtime = float(self._claim.get("Runtime") or 0) / 10_000_000
+        if latest >= runtime * WATCHED_FRACTION:
+            return True
+        return played is None and earliest < IGNORED_AT_START_SECONDS
 
 
 KOFIN_LYRICS_ADDON = "script.kofin.lyrics"
@@ -143,6 +194,10 @@ class Player(xbmc.Player):
         self._modal = modal
         self.api = api
         self._item: JsonDict | None = None
+        # The claimed playback's end, and the playback that ended last: its
+        # item, when, and its end (playback_end).
+        self._end = PlaybackEnd({})
+        self._ended: tuple[str, float, PlaybackEnd] = ("", 0.0, self._end)
         self._ticker: _Ticker | None = None
         self._lock = threading.Lock()
         # Driven by SyncPlay; while True, Play Next is withheld — the group
@@ -192,6 +247,38 @@ class Player(xbmc.Player):
         identity source), or None for idle/foreign playback."""
         with self._lock:
             return self._item
+
+    def playback_end(self, item_id: str) -> PlaybackEnd | None:
+        """The end of the item's playback: the one Kodi is playing, located,
+        or one that ended a moment ago. None when there is neither, and a
+        change of the item's play state is nobody's but a viewer's."""
+        with self._lock:
+            playing = self._item is not None and self._item.get("Id") == item_id
+            ended, when, end = self._ended
+            if playing:
+                end = self._end
+        if playing:
+            at = self._time_now()
+            if at is not None:
+                end.locate(at)
+            return end
+        if ended == item_id and time.monotonic() - when < PLAY_STATE_SETTLE_SECONDS:
+            return end
+        return None
+
+    def _time_now(self) -> float | None:
+        """Where Kodi's player is; None once it is stopping. Kodi logs an error
+        for the question when nothing plays, so that is asked first."""
+        try:
+            return float(self.getTime()) if self.isPlaying() else None
+        except RuntimeError:
+            return None
+
+    def _take_up(self, claim: JsonDict) -> None:
+        """Make ``claim`` the playback reported on."""
+        with self._lock:
+            self._item = claim
+            self._end = PlaybackEnd(claim)
 
     # -- lyrics ---------------------------------------------------------------
 
@@ -263,8 +350,7 @@ class Player(xbmc.Player):
         # hold pauses before _claim, whose wait runs the callback) found no
         # item to mark.
         claimed["Paused"] = bool(xbmc.getCondVisibility("Player.Paused"))
-        with self._lock:
-            self._item = claimed
+        self._take_up(claimed)
         state.set_playing_id(claimed["Id"])
         self._publish_streams(claimed)
         LOG.debug("--> play %s (%s)", claimed["Id"], claimed["PlayMethod"])
@@ -388,6 +474,11 @@ class Player(xbmc.Player):
 
     def finalize(self) -> None:
         """Report the stop and release all playback state."""
+        # First: stopping the ticker waits for a report it is in the middle of.
+        with self._lock:
+            if self._item is not None:
+                self._ended = (str(self._item["Id"]), time.monotonic(), self._end)
+            self._end.has_come()
         self.segments.reset()
         self._stop_ticker()
         self._stop_late_subtitles()
@@ -560,8 +651,7 @@ class Player(xbmc.Player):
             return
         claim["CurrentPosition"] = position
         claim["Paused"] = bool(xbmc.getCondVisibility("Player.Paused"))
-        with self._lock:
-            self._item = claim
+        self._take_up(claim)
         state.set_playing_id(claim["Id"])
         self._publish_streams(claim)
         LOG.debug("--> adopted %s (%s)", claim["Id"], claim.get("PlayMethod"))
@@ -850,6 +940,7 @@ class Player(xbmc.Player):
     def _update_position(self, seconds: float) -> None:
         if self._item is not None and seconds >= 0:
             self._item["CurrentPosition"] = seconds
+            self._end.locate(None)
 
     def _report(self, poster: Any, event: str | None) -> None:
         item = self._item

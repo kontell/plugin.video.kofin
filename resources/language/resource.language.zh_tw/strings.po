@@ -1967,3 +1967,7 @@ msgstr "480p"
 msgctxt "#30899"
 msgid "540p"
 msgstr "540p"
+
+msgctxt "#30900"
+msgid "Kodi's watched and resume entries in the Kofin add-on"
+msgstr "Kofin 附加元件中 Kodi 的已觀看與續播選項"

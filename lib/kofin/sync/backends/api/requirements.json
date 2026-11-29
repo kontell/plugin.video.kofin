@@ -301,6 +301,12 @@
           "correction": []
         }
       }
+    },
+    "file_events": {
+      "notifications": [
+        "Files.OnPlayCountChanged",
+        "Files.OnResumePointChanged"
+      ]
     }
   },
   "behavioral_gates": [

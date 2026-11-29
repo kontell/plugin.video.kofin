@@ -1,5 +1,6 @@
 import pytest
 
+from kofin.core import urls
 from kofin.plugin import listitems
 from tests.unit.fakes import FakeAddon
 
@@ -303,6 +304,22 @@ def test_an_audiobook_is_a_playable_audio_row(recorded):
     assert recorded[-1].properties.get("IsPlayable") == "true"
     assert recorded[-1].music_tag.media_type == "song"
     assert recorded[-1].tag.media_type is None
+
+
+def test_a_rows_item_is_read_back_out_of_its_url():
+    """Kodi names the row by this URL when it announces a change of it, and
+    a library row's, a play with more to it and another add-on's are none."""
+    movie = {"Type": "Movie", "Id": "m1", "Name": "Heat"}
+    assert urls.row_item_id(listitems.path_for(movie)) == "m1"
+    for other in (
+        "",
+        urls.play_path(""),
+        urls.play_path("m1") + "&transcode=1&bitrate=3",
+        urls.plugin_url({"mode": "browse", "folder": "m1", "type": "movie"}),
+        urls.BASE_URL + "native/key/lib/movies/m1/?mode=play&id=m1",
+        "plugin://plugin.video.other/?mode=play&id=m1",
+    ):
+        assert urls.row_item_id(other) == "", other
 
 
 @pytest.mark.parametrize("item_type", ["Book", "Person", "Unknown"])

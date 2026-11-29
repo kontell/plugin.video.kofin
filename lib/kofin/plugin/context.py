@@ -430,6 +430,17 @@ def _download_options(item: dict) -> list[tuple[str, dict]]:
     return [(settings.localized(30709), {"mode": "canceldownload", "id": item_id})]
 
 
+def _kodi_reaches(item: dict) -> bool:
+    """Whether Kodi's own watched and resume entries on the item's listing row
+    reach the server: a video's, where Kodi announces them (the file_events
+    feature). Kodi has none on a plugin's folder, and none on a song."""
+    if item.get("Type") not in RESUMABLE_TYPES:
+        return False
+    from kofin.sync.backends.api.capabilities import has
+
+    return has("file_events")
+
+
 def _manage_options(item: dict, dynamic: bool) -> list[tuple[str, dict]]:
     """The (label, RunPlugin params) pairs for the Jellyfin actions menu.
 
@@ -441,7 +452,8 @@ def _manage_options(item: dict, dynamic: bool) -> list[tuple[str, dict]]:
     labels reflect the server-reported state queried when the menu opened.
 
     ``dynamic`` says the item came from one of kofin's own listings rather than
-    from a synced library, and only there is the watched toggle offered. A
+    from a synced library, and only there is the watched toggle offered, where
+    Kodi's own entry does not reach the server (:func:`_kodi_reaches`). A
     library row has Kodi's own "Mark as watched", which
     ``service/kodiuserdata.py`` forwards to Jellyfin — including the
     per-episode announcements a whole season fires.
@@ -464,7 +476,8 @@ def _manage_options(item: dict, dynamic: bool) -> list[tuple[str, dict]]:
             )
         )
 
-    if dynamic and item.get("Type") in WATCHED_TYPES:
+    forwarded = dynamic and _kodi_reaches(item)
+    if dynamic and item.get("Type") in WATCHED_TYPES and not forwarded:
         played = bool(userdata.get("Played"))
         options.append(
             (
@@ -474,16 +487,18 @@ def _manage_options(item: dict, dynamic: bool) -> list[tuple[str, dict]]:
         )
 
     # Kodi's own "Reset resume position" is what the viewer reaches first, and
-    # on a listing row it does nothing that lasts: it deletes a MyVideos
-    # bookmark the row does not have and never speaks to the server, so the
-    # refresh it triggers stamps the server's position straight back. Offered
-    # here under Kodi's own wording (38209), only where there is a position to
-    # reset and only on kofin's rows — a library row's Kodi entry works, and
-    # the service forwards it (kodiuserdata.py).
+    # on a listing row of a Kodi without file_events it does nothing that
+    # lasts: it deletes a MyVideos bookmark the row does not have and never
+    # speaks to the server, so the refresh it triggers stamps the server's
+    # position straight back. Offered here under Kodi's own wording (38209),
+    # only where there is a position to reset and only on kofin's rows — a
+    # library row's Kodi entry works, and the service forwards it
+    # (kodiuserdata.py).
     if (
         dynamic
         and item.get("Type") in RESUMABLE_TYPES
         and int(userdata.get("PlaybackPositionTicks") or 0) > 0
+        and not forwarded
     ):
         options.append(
             (xbmc.getLocalizedString(38209), {"mode": "resetresume", "id": item_id})

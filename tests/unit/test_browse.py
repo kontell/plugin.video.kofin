@@ -1,9 +1,11 @@
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 import xbmcplugin
 
+from kofin.core import state
 from kofin.plugin import browse
 from kofin.plugin.browse import (
     _collection_type,
@@ -1100,6 +1102,38 @@ def test_search_with_a_query_does_not_prompt(monkeypatch, directory):
     assert api.queries[0]["Limit"] == browse.SEARCH_LIMIT
     assert directory["content"] == "movies"
     assert directory["succeeded"] is True
+
+
+def test_a_listing_says_when_it_was_asked_for(monkeypatch, directory):
+    """Before the server is asked, so that a change the server took meanwhile
+    is known to be missing from it."""
+    stamps = []
+    monkeypatch.setattr(
+        browse.xbmcplugin, "setProperty", lambda *args: stamps.append(args)
+    )
+    monkeypatch.setattr(browse, "time", SimpleNamespace(monotonic=lambda: 12.3456))
+
+    class Api(SearchApi):
+        def items(self, params):
+            assert stamps == [(1, state.PROP_LISTED, "12.346")]
+            return super().items(params)
+
+    monkeypatch.setattr(browse, "_api", lambda: Api(items=[]))
+    browse.search(Request("plugin://x", 1, {"type": "movies", "query": "dune"}))
+
+    assert len(stamps) == 1
+
+
+def test_a_search_that_asks_the_viewer_is_not_one_to_list_again(monkeypatch, directory):
+    stamps = []
+    monkeypatch.setattr(
+        browse.xbmcplugin, "setProperty", lambda *args: stamps.append(args)
+    )
+    monkeypatch.setattr(browse, "_api", lambda: SearchApi(items=[]))
+    monkeypatch.setattr(browse, "_ask_for_query", lambda kind: "dune")
+    browse.search(Request("plugin://x", 1, {"type": "movies"}))
+
+    assert stamps[-1] == (1, state.PROP_LISTED, "")
 
 
 def test_search_artists_asks_for_music_artists(monkeypatch, directory):

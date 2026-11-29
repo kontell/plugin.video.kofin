@@ -1,9 +1,11 @@
+import json
 import threading
 import time
 
 import pytest
 
 from kofin.core import ipc, state
+from kofin.core.urls import play_path
 from kofin.service.main import LOST_TOAST_GRACE_SECONDS, Backoff, Service
 from tests.unit.fakes import FakeAddon, FakeLibrary, FakeWindow
 
@@ -95,6 +97,10 @@ def _kodi23_capture():
     methods["Player.SetTempo"] = {
         "params": [{"name": "playerid"}, {"name": "tempo"}, {"name": "correction"}]
     }
+    capture["notifications"] = {
+        "Files.OnPlayCountChanged": {},
+        "Files.OnResumePointChanged": {},
+    }
     capture["types"]["Video.Fields.Episode"]["items"]["enums"].append("tag")
     capture["python_video_methods"].update(
         setHasVideoVersions=True, setIsDefaultVideoVersion=True
@@ -114,7 +120,11 @@ def _probe_answers(monkeypatch, capture, flags=True):
         capabilities.kodirpc,
         "call",
         lambda method, params: (
-            {"methods": capture["methods"], "types": capture.get("types", {})}
+            {
+                "methods": capture["methods"],
+                "notifications": capture.get("notifications", {}),
+                "types": capture.get("types", {}),
+            }
             if method == "JSONRPC.Introspect"
             else capture["application"]
         ),
@@ -173,6 +183,8 @@ def test_piers_runs_the_baseline_with_every_kodi23_feature_off(monkeypatch):
         ),
         ("asset_clean", "xbmc.python >= 3.2.0 is required"),
         ("tempo", "missing method Player.SetTempo"),
+        ("file_events", "missing notification Files.OnPlayCountChanged"),
+        ("file_events", "missing notification Files.OnResumePointChanged"),
     ):
         assert reason in report["missing"][name]
     assert capabilities.summary(report).startswith("on: none; off: season_plot (")
@@ -1331,6 +1343,41 @@ def test_library_update_ignored_while_logged_out():
     )
 
     assert submitted == []
+
+
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_a_listing_rows_change_reaches_the_userdata_watcher(logged_in):
+    service = Service()
+    service.credentials.is_logged_in = logged_in
+    submitted = []
+    service.kodi_userdata.submit_row = submitted.append  # type: ignore[method-assign]
+    changes = [
+        ("Files.OnPlayCountChanged", {"file": "plugin://x", "playcount": 1}),
+        (
+            "Files.OnResumePointChanged",
+            {"file": "plugin://x", "resume": {"position": 0.0, "total": 0.0}},
+        ),
+    ]
+
+    for method, data in changes:
+        service.onNotification("xbmc", method, json.dumps(data))
+
+    assert submitted == ([data for _method, data in changes] if logged_in else [])
+
+
+def test_a_rows_change_waits_on_this_generations_playback_of_it():
+    service = Service()
+    service.credentials.is_logged_in = True
+    queued = []
+    service.kodi_userdata._enqueue = queued.append  # type: ignore[method-assign]
+    item_id = "0123456789abcdef0123456789abcdef"
+    change = json.dumps({"file": play_path(item_id), "playcount": 1})
+
+    service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
+    service.player._take_up({"Id": item_id})  # of no known length
+    service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
+
+    assert [edit.end for edit in queued] == [None, service.player._end]
 
 
 # --- websocket post-connect worker -------------------------------------------

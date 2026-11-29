@@ -1044,7 +1044,7 @@ class Native:
         self.wait(lambda: self._idle("any"), busy=lambda: not self._idle("any"))
         self.restore_settings()
         self.store.pin()
-        self.features = capabilities.features()
+        self.features = capabilities.features() - capabilities.SHAPES_NO_ROW
         self.readback.features = self.features
         # The feature set is an input of every acknowledgement: a Kodi that
         # gained or lost one since the last pass (an upgrade) has every row

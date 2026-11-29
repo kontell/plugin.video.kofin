@@ -144,6 +144,8 @@ class Service(xbmc.Monitor):
         "Player.OnPlay": "_kodi_player_play",
         "Player.OnStop": "_kodi_player_stop",
         "VideoLibrary.OnUpdate": "_kodi_library_update",
+        "Files.OnPlayCountChanged": "_kodi_file_update",
+        "Files.OnResumePointChanged": "_kodi_file_update",
     }
     _IPC_HANDLERS: dict[str, str] = {
         ipc.RESTART: "_ipc_restart",
@@ -180,7 +182,7 @@ class Service(xbmc.Monitor):
         self.ws: Optional[WSClient] = None
         self.player = Player(self.api, modal=self.modal)
         self.remote = RemoteHandler()
-        self.kodi_userdata = KodiUserData(self.api)
+        self.kodi_userdata = KodiUserData(self.api, self.player.playback_end)
         self.library: Optional[LibraryPort] = None
         self.downloads: Optional[DownloadsPort] = None
         self.syncplay: Optional[SyncPlayPort] = None
@@ -1163,6 +1165,11 @@ class Service(xbmc.Monitor):
         if not self.credentials.is_logged_in:
             return
         self.kodi_userdata.submit(_decode_kodi_data(data))
+
+    def _kodi_file_update(self, data: str) -> None:
+        if not self.credentials.is_logged_in:
+            return
+        self.kodi_userdata.submit_row(_decode_kodi_data(data))
 
     # -- kofin's IPC, one handler per message ----------------------------------
 

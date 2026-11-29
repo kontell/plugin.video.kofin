@@ -429,5 +429,6 @@
   "#30894": "Již není na serveru",
   "#30895": "Knihovna %s již není na serveru a byla odebrána z Kodi",
   "#30896": "Synchronizované knihovny zůstanou v Kodi, dokud se znovu nepřihlásíš; jiný účet je odstraní.",
-  "#30897": "Zařazeno %s z %s skladeb"
+  "#30897": "Zařazeno %s z %s skladeb",
+  "#30900": "Položky Kodi pro zhlédnutí a obnovení v doplňku Kofin"
 }
