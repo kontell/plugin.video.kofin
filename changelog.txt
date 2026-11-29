@@ -1,3 +1,6 @@
+v1.0.2
+- A long sync no longer undoes watched marks changed elsewhere in the meantime.
+
 v1.0.1
 - Artwork is fetched at the size Kodi keeps it, with new 480p and 540p limits for weaker devices.
 - Several new movies or episodes are added faster, with less flicker on the home screen.

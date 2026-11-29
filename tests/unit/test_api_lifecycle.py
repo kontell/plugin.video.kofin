@@ -1386,6 +1386,246 @@ def test_real_local_edit_is_preserved_during_server_refresh(store, backend, kodi
     assert kodi.rows["Movie"][native_id]["playcount"] == 3
 
 
+PLAYED = {"Played": True, "PlayCount": 2, "PlaybackPositionTicks": 0}
+UNPLAYED = {"Played": False, "PlayCount": 2, "PlaybackPositionTicks": 0}
+
+
+def _announce(store, monkeypatch, native_id, playcount):
+    """Kodi's VideoLibrary.OnUpdate for the row, handled by the service's
+    worker against this catalogue."""
+    from kofin.service.kodiuserdata import UPDATE_PLAYCOUNT, KodiUserData
+    from kofin.sync.backends.api import identity
+
+    monkeypatch.setattr(identity, "current_store", lambda: store)
+    KodiUserData(None)._apply(UPDATE_PLAYCOUNT, native_id, "movie", playcount)
+
+
+def test_a_late_echo_of_the_passs_own_write_is_no_viewer_edit(
+    store, backend, kodi, monkeypatch
+):
+    """The server unmarks a movie and marks it again before the service has
+    handled Kodi's announcement of the pass writing the unmark: the play
+    count announced is the pass's own, and the server keeps its mark."""
+    store.publish([movie(UserData=PLAYED)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=UNPLAYED)])
+    backend.reconcile()
+    assert kodi.rows["Movie"][native_id]["playcount"] == 0
+    store.publish([movie(UserData=PLAYED)])
+
+    _announce(store, monkeypatch, native_id, 0)
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 2
+
+
+def test_a_write_whose_acknowledgement_was_lost_is_no_viewer_edit(
+    store, backend, kodi, monkeypatch
+):
+    """A pass stopped between its setters and its commit leaves Kodi's row
+    ahead of the acknowledgement: the row holds what the pass sent, and the
+    server marking the movie again does not make it the viewer's unmark."""
+    store.publish([movie(UserData=PLAYED)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=UNPLAYED)])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 0
+    assert store.mapping("a").applied["userdata"]["playcount"] == 2
+
+    store.publish([movie(UserData=PLAYED)])
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 2
+
+
+def test_a_viewers_unmark_in_kodi_reaches_the_outbox(store, backend, kodi, monkeypatch):
+    store.publish([movie(UserData=PLAYED)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    kodi.rows["Movie"][native_id]["playcount"] = 0
+
+    _announce(store, monkeypatch, native_id, 0)
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 0})]
+    assert kodi.rows["Movie"][native_id]["playcount"] == 0
+
+
+def test_a_viewers_unmark_and_quick_mark_again_both_reach_the_outbox(
+    store, backend, kodi, monkeypatch
+):
+    """The mark goes back on in Kodi once the unmark has reached the server,
+    before any pass has written the server's state: the row is back where
+    kofin last wrote it, and the mark is still the viewer's."""
+    store.publish([movie(UserData=PLAYED)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    kodi.rows["Movie"][native_id]["playcount"] = 0
+    _announce(store, monkeypatch, native_id, 0)
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 0})]
+    # Delivered: the server's answer comes back, and the outbox lets go.
+    store.local_done("a", {"playcount": 0})
+    store.publish([movie(UserData=UNPLAYED)])
+
+    kodi.rows["Movie"][native_id]["playcount"] = 1
+    _announce(store, monkeypatch, native_id, 1)
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 1})]
+    assert kodi.rows["Movie"][native_id]["playcount"] == 1
+
+
+FRESH = {"Played": False, "PlaybackPositionTicks": 0}
+
+
+def test_a_viewers_mark_during_a_pass_outlives_its_commit(
+    store, backend, kodi, monkeypatch
+):
+    """The viewer marks the movie after the pass read its row and before
+    the pass committed: the commit acknowledges what the pass saw, and the
+    mark is still queued for the server."""
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=FRESH, Overview="Edited")])
+    remember_many = store.remember_many
+
+    def viewer_marks_first(rows):
+        kodi.rows["Movie"][native_id]["playcount"] = 1
+        _announce(store, monkeypatch, native_id, 1)
+        return remember_many(rows)
+
+    monkeypatch.setattr(store, "remember_many", viewer_marks_first)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert store.local_pending() == [("a", {"playcount": 1})]
+
+
+def test_a_viewers_unmark_after_an_unacknowledged_mark_reaches_the_outbox(
+    store, backend, kodi, monkeypatch
+):
+    """kofin marks the movie and the pass stops before its commit; the
+    viewer then unmarks it, back to the acknowledged state."""
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=PLAYED)])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 2
+
+    kodi.rows["Movie"][native_id]["playcount"] = 0
+    backend.reconcile()
+    assert store.local_pending() == [("a", {"playcount": 0})]
+
+
+def test_a_refused_write_leaves_no_expectation(store, backend, kodi, monkeypatch):
+    """Kodi refuses the mark: the row still holds what kofin wrote before,
+    and the viewer marking it later is the viewer's mark."""
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=PLAYED)])
+    original_rpc = kodi.rpc
+
+    def refuse(method, params=None):
+        if method == "VideoLibrary.SetMovieDetails":
+            raise RuntimeError("refused")
+        return original_rpc(method, params)
+
+    monkeypatch.setattr(kodi, "rpc", refuse)
+    try:
+        backend.reconcile()
+    except Exception:
+        pass
+    monkeypatch.setattr(kodi, "rpc", original_rpc)
+    assert store.written_userdata("a")["playcount"] == 0
+
+    store.publish([movie(UserData=FRESH)])
+    kodi.rows["Movie"][native_id]["playcount"] = 1
+    _announce(store, monkeypatch, native_id, 1)
+    assert store.local_pending() == [("a", {"playcount": 1})]
+
+
+def test_a_reset_resume_keeps_the_play_count_kofin_wrote(
+    store, backend, kodi, monkeypatch
+):
+    """The expectation is the only record of a mark whose acknowledgement
+    was lost; the viewer resetting the resume point leaves it standing."""
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    store.publish([movie(UserData=PLAYED)])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+
+    store.local("a", {"position": 0.0})
+    assert store.written_userdata("a")["playcount"] == 2
+    store.local("a", {"playcount": 0})
+    assert store.written_userdata("a")["playcount"] == 0
+
+
+def test_a_write_the_batch_never_sent_is_no_viewer_edit(
+    store, backend, kodi, monkeypatch
+):
+    """Kodi stops inside the setter batch, after the pass wrote the batch's
+    expectations: the row Kodi never wrote still holds what was there, and
+    the next pass writes the server's state instead of sending that back."""
+    from kofin.core import kodirpc
+
+    store.publish([movie(UserData=FRESH)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=PLAYED)])
+    batch = kodirpc.batch
+
+    def stopped(requests):
+        if any(method == "VideoLibrary.SetMovieDetails" for method, _ in requests):
+            raise InterruptedError("Kodi stopped")
+        return batch(requests)
+
+    monkeypatch.setattr(kodirpc, "batch", stopped)
+    with pytest.raises(InterruptedError):
+        backend.reconcile()
+    monkeypatch.setattr(kodirpc, "batch", batch)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 0
+
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 2
+
+
+def test_a_lost_acknowledgement_of_a_play_count_is_written_back(
+    store, backend, kodi, monkeypatch
+):
+    """The pass writes a higher count and stops before its commit; the server
+    goes back to the acknowledged payload. Both counts are watched, and the
+    row is still written back to the server's."""
+    once = {"Played": True, "PlayCount": 1, "PlaybackPositionTicks": 0}
+    thrice = {"Played": True, "PlayCount": 3, "PlaybackPositionTicks": 0}
+    store.publish([movie(UserData=once)], library=LIB)
+    backend.reconcile()
+    native_id = store.mapping("a").kodi_id
+    store.publish([movie(UserData=thrice)])
+    remember_many = store.remember_many
+    monkeypatch.setattr(store, "remember_many", lambda rows: 0)
+    backend.reconcile()
+    monkeypatch.setattr(store, "remember_many", remember_many)
+    assert kodi.rows["Movie"][native_id]["playcount"] == 3
+
+    store.publish([movie(UserData=once)])
+    backend.reconcile()
+    assert store.local_pending() == []
+    assert kodi.rows["Movie"][native_id]["playcount"] == 1
+
+
 def test_snapshot_pin_survives_interrupted_scan(store, backend, kodi, monkeypatch):
     store.publish([movie()], library=LIB)
     scan = backend.scan

@@ -15,8 +15,13 @@ that still holds one was not reset, and a row that holds none is queued as
 reset whatever kofin last filed on it, since Kodi's player writes its bookmark
 at a stop before the pass has filed the play.
 
-Kofin's own writes announce too: ``Store.is_echo`` filters them out, and the
-user's edits are queued durably in kofin.db for the server.
+Kofin's own writes announce too, and ``Store.is_echo`` filters out the echo
+of a write still in flight. A play count it does not recognise is the viewer's
+only while Kodi's row still holds it and it differs from what kofin last wrote
+to the row (``Store.written_userdata``): an announcement handled after a
+later write to the row, or late after kofin's own, is neither. The viewer's
+edits are queued durably in kofin.db for the server, where a pass's commit
+cannot drop them.
 """
 
 import queue
@@ -141,6 +146,18 @@ class KodiUserData:
         store = current_store()
         if kind == UPDATE_PLAYCOUNT:
             if store.is_echo(item_id, "playcount", playcount):
+                return
+            current = kodirpc.playcount(kodi_id, media)
+            if current is None:
+                # The pass reads the row, and decides (patch.local_edits).
+                store.invalidate([item_id])
+                return
+            if bool(current) != bool(playcount):
+                return
+            written = store.written_userdata(item_id)
+            if written is not None and bool(written.get("playcount")) == bool(
+                playcount
+            ):
                 return
             store.local(item_id, {"playcount": playcount})
         else:

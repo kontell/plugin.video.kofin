@@ -246,6 +246,9 @@ class Store(Catalogue):
                 namespace TEXT NOT NULL, item_id TEXT NOT NULL, generation INTEGER NOT NULL,
                 expires REAL NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY(namespace,item_id));
+            CREATE TABLE IF NOT EXISTS api_landed(
+                namespace TEXT NOT NULL, item_id TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(namespace,item_id));
             CREATE TABLE IF NOT EXISTS api_episode_row(
                 namespace TEXT NOT NULL, item_id TEXT NOT NULL, generation INTEGER NOT NULL,
                 format INTEGER NOT NULL, season INTEGER, episode INTEGER,
@@ -1510,6 +1513,10 @@ class Store(Catalogue):
                     (self.namespace, item_id),
                 )
                 db.cursor.execute(
+                    "DELETE FROM api_landed WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                )
+                db.cursor.execute(
                     "DELETE FROM api_episode_row WHERE namespace=? AND item_id=?",
                     (self.namespace, item_id),
                 )
@@ -1753,6 +1760,60 @@ class Store(Catalogue):
                 ],
             )
 
+    def written_userdata(self, item_id: str) -> Optional[dict[str, Any]]:
+        """The userdata the item's row holds as far as kofin knows: what the
+        last setter Kodi accepted wrote there, or the viewer's edit since
+        (land_many, local), else the acknowledgement's. None for a row kofin
+        has not written."""
+        with Database() as db:
+            self._prepare(db.cursor)
+            landed = db.cursor.execute(
+                "SELECT payload FROM api_landed WHERE namespace=? AND item_id=?",
+                (self.namespace, item_id),
+            ).fetchone()
+            native = (
+                None
+                if landed
+                else db.cursor.execute(
+                    "SELECT applied FROM api_native WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                ).fetchone()
+            )
+        if landed:
+            written: dict[str, Any] = json.loads(landed[0])
+            return written
+        applied = json.loads(native[0]) if native and native[0] else {}
+        userdata = applied.get("userdata")
+        return userdata if isinstance(userdata, dict) else None
+
+    def land_many(self, rows: Iterable[tuple[str, dict[str, Any]]]) -> None:
+        """Record the userdata of setters Kodi accepted, once their replies
+        are in: unlike the expectation, written ahead of the setters for
+        their echo, it holds only what a row was given."""
+        values = [
+            (self.namespace, item_id, encode(userdata)) for item_id, userdata in rows
+        ]
+        if not values:
+            return
+        with Database() as db:
+            self._prepare(db.cursor)
+            db.cursor.executemany(
+                "INSERT OR REPLACE INTO api_landed VALUES (?,?,?)", values
+            )
+
+    def forget_expected(self, item_ids: Iterable[str]) -> None:
+        """Drop the expectations of writes Kodi refused: the rows still hold
+        what kofin wrote before."""
+        ids = list(item_ids)
+        if not ids:
+            return
+        with Database() as db:
+            self._prepare(db.cursor)
+            db.cursor.executemany(
+                "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
+                [(self.namespace, item_id) for item_id in ids],
+            )
+
     def is_echo(self, item_id: str, field: str, value: Any) -> bool:
         with Database() as db:
             self._prepare(db.cursor)
@@ -1774,6 +1835,15 @@ class Store(Catalogue):
         return bool(expected == value)
 
     def local(self, item_id: str, values: dict[str, Any]) -> None:
+        """Queue the viewer's edit of Kodi's row for the server.
+
+        The row holds the edit from now on, so the landed userdata takes it,
+        and for a play count the expectation of kofin's last write goes: the
+        viewer's next mark is a change from this one (patch.local_edits), even
+        one back to what kofin last wrote, and is_echo cannot pass it off as
+        that write's echo. The acknowledgement stays what a pass confirmed
+        against the payload, so a pass after an edit the server never took
+        writes the server's state back."""
         with Database() as db:
             self._prepare(db.cursor)
             db.cursor.execute("BEGIN IMMEDIATE")
@@ -1787,6 +1857,33 @@ class Store(Catalogue):
                 "INSERT OR REPLACE INTO api_local_userdata VALUES (?,?,?)",
                 (self.namespace, item_id, encode(payload)),
             )
+            landed = db.cursor.execute(
+                "SELECT payload FROM api_landed WHERE namespace=? AND item_id=?",
+                (self.namespace, item_id),
+            ).fetchone()
+            if landed:
+                userdata = json.loads(landed[0])
+            else:
+                native = db.cursor.execute(
+                    "SELECT applied FROM api_native WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                ).fetchone()
+                applied = json.loads(native[0]) if native and native[0] else {}
+                userdata = applied.get("userdata")
+            if isinstance(userdata, dict):
+                if "playcount" in values:
+                    userdata["playcount"] = values["playcount"]
+                if "position" in values and isinstance(userdata.get("resume"), dict):
+                    userdata["resume"]["position"] = values["position"]
+                db.cursor.execute(
+                    "INSERT OR REPLACE INTO api_landed VALUES (?,?,?)",
+                    (self.namespace, item_id, encode(userdata)),
+                )
+            if "playcount" in values:
+                db.cursor.execute(
+                    "DELETE FROM api_expected WHERE namespace=? AND item_id=?",
+                    (self.namespace, item_id),
+                )
         _written()
 
     def local_pending(self) -> list[tuple[str, dict[str, Any]]]:

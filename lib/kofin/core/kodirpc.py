@@ -233,6 +233,21 @@ def resume_point(kodi_id: int, media: str) -> Optional[tuple[float, float]]:
         return None
 
 
+def playcount(kodi_id: int, media: str) -> Optional[int]:
+    """Kodi's stored play count for a library row, or None when the row
+    cannot be read."""
+    query = RESUME_QUERY.get(media)
+    if query is None:
+        return None
+    method, id_field, result_field = query
+    result = call(method, {id_field: kodi_id, "properties": ["playcount"]})
+    try:
+        return int(result[result_field].get("playcount") or 0)
+    except Exception as error:
+        LOG.debug("play count read failed for %s/%s: %s", media, kodi_id, error)
+        return None
+
+
 def resume_seconds(kodi_id: int, media: str) -> Optional[float]:
     """Kodi's stored resume position for a library row: :func:`resume_point`'s
     position alone."""
