@@ -1296,6 +1296,40 @@ class Store(Catalogue):
                 )
         return found
 
+    def members(
+        self, kind: str, library: str, parent_ids: Iterable[str]
+    ) -> dict[str, set[str]]:
+        """parent -> the items of ``kind`` the pinned catalogue places under
+        it, for each of ``parent_ids`` that has any: what a listing of it
+        names. Read without a payload."""
+        parents = sorted(set(parent_ids))
+        found: dict[str, set[str]] = {}
+        with Database() as db:
+            self._prepare(db.cursor)
+            generation = self._generation(db.cursor, True)
+            for start in range(0, len(parents), 500):
+                chunk = parents[start : start + 500]
+                for parent_id, item_id in db.cursor.execute(
+                    "SELECT parent_id, item_id FROM api_entry WHERE namespace=?"
+                    " AND kind=? AND parent_id IN (%s) AND library=?"
+                    " AND added<=? AND (removed IS NULL OR removed>?)"
+                    % ",".join("?" * len(chunk)),
+                    [self.namespace, kind] + chunk + [library, generation, generation],
+                ):
+                    found.setdefault(parent_id, set()).add(item_id)
+        return found
+
+    def newest(self, kind: str) -> int:
+        """The highest Kodi id acknowledged for a row of ``kind``; 0 for
+        none."""
+        with Database() as db:
+            self._prepare(db.cursor)
+            row = db.cursor.execute(
+                "SELECT MAX(kodi_id) FROM api_native WHERE namespace=? AND kind=?",
+                (self.namespace, kind),
+            ).fetchone()
+        return int(row[0] or 0)
+
     def mappings_of(self, item_ids: Iterable[str]) -> dict[str, Mapping]:
         """The mappings of ``item_ids``, a few hundred to a query; an item
         with no mapping is left out."""
@@ -1587,10 +1621,11 @@ class Store(Catalogue):
 
     def plan_walk(self, library: str, rows: Iterable[tuple[str, str]]) -> None:
         """The album directories a scan of the library is to visit, in order,
-        each with the label it is listed under. The pass writes the plan
+        each with the label it is listed under, or the ones it is to list the
+        songs Kodi lacks of (``walk.MISSING``). The pass writes the plan
         before the scan and the provider lists it a part at a time
-        (``walk_part``), reading no payload. A new plan has had none of its
-        directories listed (``listed``)."""
+        (``walk_part``). A new plan has had none of its directories listed
+        (``listed``)."""
         with Database() as db:
             self._prepare(db.cursor)
             db.cursor.execute("BEGIN IMMEDIATE")

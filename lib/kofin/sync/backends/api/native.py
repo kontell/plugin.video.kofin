@@ -978,14 +978,15 @@ class Native:
 
     # -- the pass ------------------------------------------------------------
 
-    def reconcile(self, repair: bool = False) -> None:
+    def reconcile(self, repair: bool = False) -> int:
         """Replay durable operations; an accepted RPC is never a commit.
 
         In order: the pass waits for Kodi's scanners and decides whether it
         compares every row; reads what is pending and where it is placed;
         removes; plans the sets and the upserts; scans and applies; settles
         the sets, the folders and the widgets; and gives back what it held,
-        whether or not it completed.
+        whether or not it completed. Returns how many songs its scans left
+        without a row (``MusicPass.lost``).
         """
         repair, stamped, serializer = self._begin(repair)
         applier = Applier(self)
@@ -1027,6 +1028,7 @@ class Native:
             # page cache (core/memory.py).
             del applier
             self._release(completed, large)
+        return self.music.lost
 
     def _begin(
         self, repair: bool

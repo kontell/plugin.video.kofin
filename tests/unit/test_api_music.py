@@ -607,10 +607,12 @@ def test_a_song_moved_between_albums_rescans_both_directories(store, backend, ko
     kodi.music_folders.clear()
     store.publish([song("tc32", ALBUM2, 2, ARTIST2)])
     backend.reconcile()
-    # The directory it joined holds a song with no row and is scanned first.
-    # The one it left is scanned after, so the same part is asked twice.
+    # The directory it joined has rows and lacks this song, which is added to
+    # them before the directory is listed. The one it left is scanned after,
+    # so the same part is asked three times.
     part = paths.music_part(store.namespace, LIB, 0)
-    assert kodi.music_scanned == [part, part]
+    assert kodi.music_scanned == [part, part, part]
+    assert kodi.music_missing == [ALBUM2]
     assert kodi.music_folders == [ALBUM2, ALBUM]
     songs = owned_songs(kodi)
     assert songs["tc32"]["file"] == paths.playback_url(
@@ -1593,13 +1595,13 @@ def test_applied_songs_a_half_failed_relisting_removed_are_found_after_the_scan(
     directory = paths.music_dir(store.namespace, LIB, ALBUM)
     store.publish([song("tc31", number=1, Name="Renamed")])
     kodi.listings[directory] = kodi._listing(LIB, ALBUM)[:1]
-    backend.reconcile()
+    assert backend.reconcile() == 2
     assert set(owned_songs(kodi)) == {"tc31"}
     assert len(store.pending()) == 2
     del kodi.listings[directory]
     kodi.music_scanned.clear()
     kodi.music_folders.clear()
-    backend.reconcile()
+    assert backend.reconcile() == 0
     assert kodi.music_folders == [ALBUM]
     assert set(owned_songs(kodi)) == {"tc31", "tc32", "tc33"}
     assert not store.pending()
@@ -2070,3 +2072,381 @@ def test_an_artist_kodi_names_otherwise_is_found_in_the_listing(store, backend, 
         assert not store.pending()
         assert row["description"] == "Bio of " + ours
         assert bool(_music_listings(kodi, store)) is listed
+
+
+# -- songs Kodi lacks of a directory it has rows of ---------------------------
+
+
+def grown(store, backend, kodi, mbid="mb-album"):
+    """An album of ten, the newest rows in Kodi, that the server then adds
+    three songs to: titled and numbered before them, so that Kodi files them
+    first whichever of the two it orders an album by."""
+    items = album_bundle(songs=0, ProviderIds={"MusicBrainzAlbum": mbid})
+    items += [song("m%d" % n, number=n, Name="M %d" % n) for n in range(10, 20)]
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    kodi.music_scanned.clear()
+    kodi.music_folders.clear()
+    items += [song("a%d" % n, number=n, Name="A %d" % n) for n in range(1, 4)]
+    store.publish(items, library=LIB)
+    return before
+
+
+@pytest.mark.parametrize("mbid", ["mb-album", ""])
+def test_songs_added_to_the_newest_album_cost_no_other_its_row(
+    store, backend, kodi, mbid
+):
+    """Kodi removes a directory's songs before it files its listing and
+    numbers a new song from the highest id left, which here is an id one of
+    the removed songs is about to be filed under again. The new songs are
+    added first, apart, while every other has its row."""
+    before = grown(store, backend, kodi, mbid)
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert kodi.dropped == []
+    assert {i: after[i] for i in before} == before
+    assert sorted(after[i] for i in after if i not in before) == [11, 12, 13]
+    assert not store.pending()
+    # Two scans: the directory is listed in full, as it always was, once the
+    # part has added to it.
+    part = paths.music_part(store.namespace, LIB, 0)
+    assert kodi.music_scanned == [part, part]
+    assert kodi.music_missing == [ALBUM] and kodi.music_folders == [ALBUM]
+    assert all(store.mapping(i).kodi_id == songid for i, songid in after.items())
+
+
+@pytest.mark.parametrize("mbid", ["mb-album", ""])
+def test_a_listing_that_adds_songs_itself_can_cost_others_their_rows(
+    store, backend, kodi, mbid, monkeypatch
+):
+    """What the two scans are for, and that the stand-in has the rule."""
+    from kofin.sync.backends.api import musicpass
+
+    grown(store, backend, kodi, mbid)
+    monkeypatch.setattr(musicpass.MusicPass, "_short", lambda *a: set())
+    assert backend.reconcile() == 3
+    assert len(kodi.dropped) == 3 and len(kodi.songs) == 10
+    assert {i.item_id for i, _, _ in store.pending()} == {
+        song_id_of(url) for url in kodi.dropped
+    }
+
+
+def test_songs_a_scan_lost_are_put_back_without_losing_others(store, backend, kodi):
+    """Kodi remembers the listing that lost them, so the directory is salted
+    for the listing in full to be read, in the pass that puts them back."""
+    grown(store, backend, kodi)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    for item_id in ("m10", "m15"):
+        del kodi.songs[before[item_id]]
+    salted = store.salt(ALBUM)
+    store.invalidate(["m10", "m15"])
+    kodi.music_missing.clear()
+    kodi.music_folders.clear()
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert set(after) == set(before) and kodi.dropped == []
+    assert all(after[i] == before[i] for i in before if i not in ("m10", "m15"))
+    assert min(after["m10"], after["m15"]) > max(before.values())
+    assert kodi.music_missing == [ALBUM] and kodi.music_folders == [ALBUM]
+    assert store.salt(ALBUM) == salted + 1
+    assert not store.pending()
+
+
+def test_a_renamed_file_is_added_before_its_old_row_is_listed_away(
+    store, backend, kodi
+):
+    """The server gives a renamed file a new id: one song leaves the
+    directory and another joins it in one publish, and the removal's own
+    scan is the one that lists it."""
+    items = album_bundle(songs=0)
+    items += [song("m%d" % n, number=n, Name="M %d" % n) for n in range(10, 14)]
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    kodi.music_missing.clear()
+    renamed = [i for i in items if i["Id"] != "m11"]
+    renamed.append(
+        song("b1", number=11, Name="A 11", ProviderIds=items[3]["ProviderIds"])
+    )
+    renamed.append(song("b2", number=1, Name="A 1"))
+    store.publish(renamed, library=LIB)
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert kodi.dropped == [] and set(after) == {"m10", "m12", "m13", "b1", "b2"}
+    # The same recording on the same disc and track is the old row renamed.
+    assert after["b1"] == before["m11"]
+    assert {i: after[i] for i in ("m10", "m12", "m13")} == {
+        i: before[i] for i in ("m10", "m12", "m13")
+    }
+    assert kodi.music_missing == [ALBUM]
+    assert not store.pending() and store.state("m11").status == "applied"
+
+
+def test_the_row_of_a_song_that_leaves_is_not_one_outside_the_directory(
+    store, backend, kodi
+):
+    """It holds the highest id Kodi has and goes with the directory's own
+    listing, where a new song would then be numbered."""
+    items = album_bundle(songs=0)
+    items += [song("m%d" % n, number=n, Name="M %d" % n) for n in range(10, 14)]
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert max(before, key=lambda i: before[i]) == "m13"
+    kodi.music_missing.clear()
+    items = [i for i in items if i["Id"] != "m13"]
+    items.append(song("b1", number=13, Name="A 13"))
+    store.publish(items, library=LIB)
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert kodi.music_missing == [ALBUM] and kodi.dropped == []
+    assert set(after) == {"m10", "m11", "m12", "b1"}
+    assert {i: after[i] for i in ("m10", "m11", "m12")} == {
+        i: before[i] for i in ("m10", "m11", "m12")
+    }
+    assert not store.pending()
+
+
+def test_a_new_album_and_a_directory_with_every_song_are_scanned_once(
+    store, backend, kodi
+):
+    """Nothing is asked of Kodi apart for a directory that has no row, or
+    lacks none of its songs."""
+    store.publish(album_bundle(songs=3), library=LIB)
+    backend.reconcile()
+    assert len(kodi.music_scanned) == 1 and kodi.music_missing == []
+    store.publish([song("tc31", number=1, Name="Renamed")])
+    backend.reconcile()
+    assert len(kodi.music_scanned) == 2 and kodi.music_missing == []
+    store.publish([], removed=["tc33"])
+    backend.reconcile()
+    assert len(kodi.music_scanned) == 3 and kodi.music_missing == []
+    # Nor for one whose songs have all left.
+    store.publish([], removed=["tc31", "tc32", ALBUM, ARTIST])
+    backend.reconcile()
+    assert kodi.music_missing == [] and not kodi.songs
+
+
+def test_an_album_that_is_not_the_newest_is_listed_as_it_was(store, backend, kodi):
+    """A song outside it has a higher id, so no song Kodi numbers takes one
+    of its own: nothing is added apart, and nothing lost."""
+    items = album_bundle(songs=3)
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    newer = album_bundle(ALBUM2, ARTIST2, 1, "u")
+    store.publish(items + newer, library=LIB)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    kodi.music_scanned.clear()
+    added = [song("a%d" % n, number=n + 10, Name="A %d" % n) for n in range(3)]
+    store.publish(items + newer + added, library=LIB)
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert kodi.music_missing == [] and len(kodi.music_scanned) == 1
+    assert kodi.dropped == [] and len(after) == 7
+    assert {i: after[i] for i in before} == before
+    # The newest album is now this one.
+    items += added + [song("b1", number=1, ParentIndexNumber=0, Name="0")]
+    store.publish(items + newer, library=LIB)
+    assert backend.reconcile() == 0
+    assert kodi.music_missing == [ALBUM] and kodi.dropped == []
+    assert len(kodi.songs) == 8 and not store.pending()
+
+
+def test_an_album_taken_for_an_older_one_loses_songs_once(store, backend, kodi):
+    """Kodi dropped the newer album's rows and nobody has said so: the ids
+    they had are still acknowledged, and the songs the listing costs this
+    album are put back with those it has, whatever is."""
+    items = album_bundle(songs=0)
+    items += [song("m%d" % n, number=n, Name="M %d" % n) for n in range(10, 14)]
+    newer = album_bundle(ALBUM2, ARTIST2, 1, "u")
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    store.publish(items + newer, library=LIB)
+    backend.reconcile()
+    del kodi.songs[store.mapping("ud41").kodi_id]
+    items.append(song("a1", number=1, Name="A 1"))
+    store.publish(items + newer, library=LIB)
+    assert backend.reconcile() == 1
+    assert kodi.music_missing == [] and len(kodi.dropped) == 1
+    assert backend.reconcile() == 0
+    assert kodi.music_missing == [ALBUM] and len(kodi.dropped) == 1
+    assert len(kodi.songs) == 5 and not store.pending()
+
+
+def test_the_songs_of_several_directories_are_added_by_one_part(store, backend, kodi):
+    items = album_bundle(songs=3) + album_bundle(ALBUM2, ARTIST2, 3, "u")
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    lost = ["tc31", "ud42"]
+    for item_id in lost:
+        del kodi.songs[store.mapping(item_id).kodi_id]
+    store.invalidate(lost)
+    kodi.music_scanned.clear()
+    kodi.music_folders.clear()
+    new = album_bundle("a7" * 16, "b8" * 16, 1, "v")
+    store.publish(items + new, library=LIB)
+    assert backend.reconcile() == 0
+    part = paths.music_part(store.namespace, LIB, 0)
+    assert kodi.music_scanned == [part, part]
+    assert sorted(kodi.music_missing) == sorted([ALBUM, ALBUM2])
+    # The new album is in the second scan alone.
+    assert sorted(kodi.music_folders) == sorted([ALBUM, ALBUM2, "a7" * 16])
+    assert len(kodi.songs) == 7 and kodi.dropped == []
+    assert not store.pending()
+
+
+def test_songs_without_an_album_join_their_artists_singles_the_same_way(
+    store, backend, kodi
+):
+    items = [artist()] + [song("m%d" % n, None, n) for n in range(10, 14)]
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    before = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    items += [song("a%d" % n, None, n) for n in range(1, 3)]
+    store.publish(items, library=LIB)
+    assert backend.reconcile() == 0
+    after = {i: row["songid"] for i, row in owned_songs(kodi).items()}
+    assert kodi.music_missing == [paths.SINGLES + ARTIST] and kodi.dropped == []
+    assert len(after) == 6 and {i: after[i] for i in before} == before
+    assert not store.pending()
+
+
+def test_two_songs_of_one_recording_are_left_to_the_listing_in_full(
+    store, backend, kodi
+):
+    """Kodi takes a song it has no row for to be the one it holds of the same
+    recording on the album, so the one added would take the other's row."""
+    from kofin.sync.backends.api import provider
+
+    same = {"MusicBrainzTrack": "one-recording"}
+    items = album_bundle(songs=1)
+    items += [song("d1", number=5, ProviderIds=same)]
+    store.publish(items, library=LIB)
+    backend.reconcile()
+    items += [song("d2", number=5, ProviderIds=same), song("tc32", number=2)]
+    store.publish(items, library=LIB)
+    held = {row["file"] for row in kodi.songs.values()}
+    listed = provider.missing_songs(store, store.namespace, LIB, ALBUM, held)
+    assert [song_id_of(url) for url, _, _ in listed] == ["tc32"]
+
+
+def test_a_part_lists_the_songs_kodi_lacks_by_kodis_own_answer(store, monkeypatch):
+    from kofin.plugin.router import Request
+    from kofin.sync.backends.api import provider, walk
+
+    store.publish(
+        album_bundle(songs=3) + album_bundle(ALBUM2, ARTIST2, 2, "u"), library=LIB
+    )
+    rendered, dates, asked = [], [], []
+    monkeypatch.setattr(
+        provider.xbmcplugin,
+        "addDirectoryItems",
+        lambda h, entries, n: rendered.append([(e[0], e[2]) for e in entries]),
+    )
+    monkeypatch.setattr(provider.xbmcplugin, "setContent", lambda h, c: None)
+    monkeypatch.setattr(provider.xbmcplugin, "endOfDirectory", lambda h, **k: None)
+    monkeypatch.setattr(
+        provider.metadata.xbmcgui.ListItem,
+        "setDateTime",
+        lambda self, value: dates.append(value),
+        raising=False,
+    )
+    key = store.namespace
+
+    def url(item_id, folder):
+        return paths.playback_url(key, "Audio", LIB, item_id, folder, "flac")
+
+    held = {ALBUM: ["tc31", "tc33"], ALBUM2: []}
+
+    def call(method, params=None):
+        asked.append((method, params["filter"]["value"]))
+        folder = paths.parse(params["filter"]["value"]).folder
+        rows = [{"file": url(i, folder)} for i in held[folder]]
+        return {"songs": rows, "limits": {"total": len(rows)}}
+
+    monkeypatch.setattr(provider.kodirpc, "call", call)
+    rows = walk.rows(store, LIB, [ALBUM, ALBUM2])
+    store.plan_walk(LIB, walk.missing(rows, [ALBUM, ALBUM2]))
+    part = Request(paths.music_part(key, LIB, 0), 1, {})
+    provider.serve(part)
+    # Files of the directories they belong to, which are asked about by name.
+    assert sorted(rendered[-1]) == sorted(
+        [
+            (url("tc32", ALBUM), False),
+            (url("ud41", ALBUM2), False),
+            (url("ud42", ALBUM2), False),
+        ]
+    )
+    assert sorted(asked) == sorted(
+        ("AudioLibrary.GetSongs", paths.music_dir(key, LIB, f)) for f in (ALBUM, ALBUM2)
+    )
+    # Listed again the rows carry other dates: Kodi skips a directory whose
+    # hash it holds, and a song can be missing twice.
+    first = list(dates)
+    dates.clear()
+    provider.serve(part)
+    assert len(dates) == len(first) and not set(dates) & set(first)
+    # What Kodi will not answer for is listed as nothing, and costs the other
+    # directories of the part nothing.
+    broken = []
+
+    def refuse(method, params=None):
+        if ALBUM in params["filter"]["value"]:
+            broken.append(method)
+            return None
+        return call(method, params)
+
+    monkeypatch.setattr(provider.kodirpc, "call", refuse)
+    provider.serve(part)
+    assert broken and sorted(rendered[-1]) == [
+        (url("ud41", ALBUM2), False),
+        (url("ud42", ALBUM2), False),
+    ]
+    # No directory of the plan has been listed for it.
+    assert store.listed(LIB) == set()
+
+
+def test_the_newest_row_is_the_one_under_the_highest_id(store):
+    assert store.newest("Audio") == 0
+    store.publish(album_bundle(songs=3), library=LIB)
+    for item_id, kodi_id in (("tc31", 7), ("tc32", 12), ("tc33", 9)):
+        store.remember(item_id, 1, kodi_id, {}, "Audio")
+    store.remember(ALBUM, 1, 99, {}, "MusicAlbum")
+    assert store.newest("Audio") == 12
+    assert store.newest("Episode") == 0
+
+
+def test_the_members_of_a_directory_are_the_pinned_catalogues(store):
+    store.publish(
+        album_bundle(songs=2) + album_bundle(ALBUM2, ARTIST2, 1, "u"), library=LIB
+    )
+    store.pin()
+    store.publish([song("tc33", number=3)], membership={"tc33": LIB})
+    store.publish([], removed=["tc31"])
+    assert store.members("Audio", LIB, [ALBUM, ALBUM2, "0" * 32]) == {
+        ALBUM: {"tc31", "tc32"},
+        ALBUM2: {"ud41"},
+    }
+    store.unpin()
+    assert store.members("Audio", LIB, [ALBUM]) == {ALBUM: {"tc32", "tc33"}}
+    assert store.members("Audio", LIB2, [ALBUM]) == {}
+    assert store.members("Audio", LIB, []) == {}
+
+
+@pytest.mark.parametrize("salted", [True, False])
+def test_only_a_song_kodi_had_salts_its_directory(store, backend, kodi, salted):
+    """A song that joins moves the listing by itself, and one Kodi held in
+    this directory may be in the listing Kodi remembers."""
+    store.publish(album_bundle(songs=2), library=LIB)
+    backend.reconcile()
+    if salted:
+        del kodi.songs[store.mapping("tc31").kodi_id]
+        store.invalidate(["tc31"])
+    else:
+        store.publish([song("tc33", number=3)], membership={"tc33": LIB})
+    backend.reconcile()
+    assert store.salt(ALBUM) == int(salted)
+    assert not store.pending() and kodi.music_missing == [ALBUM]

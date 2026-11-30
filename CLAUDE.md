@@ -349,6 +349,19 @@ What remains is kofin's own:
   every directory the pass re-listed, the removal's scans included, and reads those directories
   alone unless every directory was re-listed. A library counts as checked only once its scan
   and that check have run.
+- **A song Kodi lacks is added before its directory is listed again, where the listing could cost
+  others their rows** (`MusicPass.scan`, `walk.MISSING`, `provider.missing_songs`). Why Kodi 22
+  drops songs when the directory with the highest song ids is listed with a new one, and how a
+  listing elsewhere adds songs to it, is in `kodi-library-data`'s plugin-sources page, not here.
+  A box set the server added to in three batches re-listed itself for an hour, each pass losing
+  as many songs as it filed. So a scan of its own has the part list the songs Kodi lacks first,
+  for the directory that holds the highest ids acknowledged and for one a song acknowledged in it
+  is missing from (`MusicPass._short`), and for no other: there it would file every new song
+  twice. **The two are never one scan**, or every song of the directory leaves every listing. The
+  order of a listing cannot stand in for it, since an album without a MusicBrainz id is not filed
+  in that order. Two songs of one recording are left to the full listing: Kodi would move the row
+  of the one it holds to the one it is handed. Kodi 23 is free of it, and nothing asks which Kodi
+  it is.
 - **`song_tags` is total.** It is both the listing and the hash the pass compares; a track
   number that does not parse is the missing-field zero (`metadata._int`), never an error, or
   one song skips the scan of every directory in its library on every pass.
@@ -1022,7 +1035,8 @@ What remains is kofin's own:
   older acknowledgement listed one as owned. Two episodes on the box looped on
   "readback differs: art" every 35 s after the artwork cap moved every URL but their show's.
 - **A music directory Kodi skips after a stopped scan is salted** (`store.bump_salt`, once
-  per directory and pass, folded into every listed song's date and the folder's root label).
+  per directory and pass, folded into every listed song's date and the folder's root label), and
+  so is one a song acknowledged in it is missing from, by the pass that puts the song back.
   `CMusicInfoScanner::DoScan` stores the directory hash whatever `RetrieveMusicInfo` wrote,
   so a scan stopped mid-directory leaves a hash every later scan skips on.
 - The wake-time FastSync on `GUI.OnScreensaverDeactivated` is **unconditional on purpose**: it is
