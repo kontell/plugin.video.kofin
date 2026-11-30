@@ -486,7 +486,9 @@ What remains is kofin's own:
   a failure (`SongsLost`) though what it filed stands: each of them ended well, so one that lost
   as many songs as it filed ran again at once for ever. The failure's text carries no count that
   moves (the salt's did), and the pass's wait is its own: a tick that fails nothing while it
-  lasts neither ends it nor runs a stage for it (`_idle_until`).
+  lasts neither ends it nor runs a stage for it, or for what only a pass moves (`_idle_until`).
+  That is what is done with nothing pending (the folder bindings, a held setting), the items and
+  songs it has not filed, and the listing of a library being rebuilt.
 - **The tick asks `has_pending`, never `pending()`, to test for work.** Loading every pending
   payload twice a second kept the idle service at a third of a core on 31,000 rows.
 - **A tick that finds nothing owed runs no stage until work arrives or a stage is due**

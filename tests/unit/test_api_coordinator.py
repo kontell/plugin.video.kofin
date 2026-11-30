@@ -721,6 +721,12 @@ def _loop(store, monkeypatch, ticks, prepare=lambda w: None, on_tick=None):
     tick = [0]
     ran = []
     monkeypatch.setattr(w, "flush_local", lambda: ran.append(tick[0]))
+
+    def stop_wait(seconds):
+        clock[0] += seconds
+        return False
+
+    w._stop_event = SimpleNamespace(is_set=lambda: False, wait=stop_wait)
     prepare(w)
 
     def wait(seconds):
@@ -755,6 +761,37 @@ def test_work_that_arrives_runs_the_stages_on_the_next_tick(store, monkeypatch, 
 
     _, ran = _loop(store, monkeypatch, ticks=20, on_tick=on_tick)
     assert ran == [0, 5]
+
+
+def test_a_pass_that_waits_for_its_retry_runs_no_stage_until_then(store, monkeypatch):
+    """An event ends the wait of the tick that failed, and the ticks after it
+    wait idle for the retry: what only a pass that ends well gets to is not
+    due before it. The service has bound no movie folder yet, which it does
+    with nothing pending."""
+    store.publish([movie()], library=LIB)
+    passes = []
+
+    def prepare(w):
+        waits = w._stop_event.wait
+
+        def reconcile(repair=False):
+            passes.append(len(passes))
+            raise RuntimeError("stuck")
+
+        def interrupted(seconds):
+            if len(passes) == 1 and w._queue.empty():
+                w.userdata([{"ItemId": "z", "Played": True}])
+            return waits(seconds)
+
+        w.native.reconcile = reconcile
+        w._stop_event.wait = interrupted
+        assert w._bindings_due == 0.0
+
+    w, ran = _loop(store, monkeypatch, ticks=9, prepare=prepare)
+    # Failed at 1000 s and waited a second of its five; the tick the event
+    # started, half a second on, ran the stages, and the retry came at 1005.
+    assert ran == [0, 1, 8]
+    assert len(passes) == 2
 
 
 def test_a_settled_worker_catches_up_when_the_catch_up_is_due(store, monkeypatch):

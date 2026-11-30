@@ -668,31 +668,44 @@ class Library(threading.Thread):
 
         Until then the ticks run no stage: everything else that gives a
         stage work arrives through ``_work_arrived``. Work whose last pass
-        failed is due when its retry is.
+        failed is due when its retry is, and what only a pass moves waits
+        with it: the rows and the new items it left, the listing of a
+        library being rebuilt, and what is done with nothing pending.
         """
         waiting = self._waiting_out_failure()
+        # refresh lists nothing while a rebuilt library's rows are leaving.
+        listing = not self._rebuilding
         if (
-            self._full_due
-            or self._rebuilding
-            or self._playlists_due
-            or self.arrivals.arriving
+            self._playlists_due
             or self._bar().attended
-            or (not waiting and (self._repair or self.store.has_pending()))
             or self.store.local_pending()
+            or (self._full_due and listing)
         ):
             return None
-        due = [self._catchup_due, self._bindings_due]
+        if not waiting and (
+            self._repair
+            or self._rebuilding
+            or self.arrivals.arriving
+            or self.store.has_pending()
+        ):
+            return None
+        due = [self._catchup_due] if listing else []
         if waiting:
             due.append(self._retry_at)
-        if native.settings_owed:
-            due.append(self._settings_due)
+        else:
+            due.append(self._bindings_due)
+            if native.settings_owed:
+                due.append(self._settings_due)
         due.extend(
             stopped + HELD_USERDATA_GRACE
             for _, stopped in self._held_userdata.values()
             if stopped is not None
         )
-        if self.arrivals.songs:
-            due.append(self.arrivals.claim_retry_at)
+        claim = self.arrivals.claim_retry_at
+        # A claim that failed has its time ahead; one of songs the pass has
+        # not filed has none.
+        if self.arrivals.songs and not (waiting and claim <= time.monotonic()):
+            due.append(claim)
         return min(due)
 
     def _work_arrived(self, native: Native, idle_until: float) -> bool:

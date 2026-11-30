@@ -214,6 +214,71 @@ def test_work_whose_pass_failed_waits_idle_for_its_retry(failing, store):
     assert w._idle_until(native) is None
 
 
+@pytest.fixture
+def waiting(failing):
+    """A worker whose pass failed at 100 s and is retried at 105, with
+    nothing else due."""
+    w, clock, runs, errors, until = failing
+    w._catchup_due = w._bindings_due = w._settings_due = 10**9
+    w._playlists_due = False
+    with pytest.raises(RuntimeError):
+        w.apply(SimpleNamespace(reconcile=_raise, settings_owed=False))
+    assert w._idle_until(SimpleNamespace(settings_owed=False)) == 105
+    return w, clock
+
+
+@pytest.mark.parametrize(
+    "only_the_pass_moves",
+    [
+        # apply gets to these two with nothing pending.
+        lambda w: setattr(w, "_bindings_due", 0.0),
+        lambda w: setattr(w, "_settings_due", 0.0),
+        # New items the pass has not filed, and songs not filed to claim.
+        lambda w: w.arrivals.arriving.update(a=None),
+        lambda w: w.arrivals.songs.update(a=LIB),
+        # The listing of a library being rebuilt waits for its rows to leave,
+        # and the catch-up with it.
+        lambda w: (w._rebuilding.add(LIB), setattr(w, "_catchup_due", 0.0)),
+        lambda w: (w._rebuilding.add(LIB), setattr(w, "_full_due", True)),
+    ],
+    ids=["bindings", "settings", "arriving", "songs", "rebuild", "rebuild-full"],
+)
+def test_what_only_a_pass_moves_waits_with_it(waiting, only_the_pass_moves):
+    w, clock = waiting
+    only_the_pass_moves(w)
+    owed = SimpleNamespace(settings_owed=True)
+    assert w._idle_until(owed) == 105
+    # And is due again as soon as the pass is.
+    clock[0] = 105
+    assert w._idle_until(owed) is None
+
+
+@pytest.mark.parametrize(
+    "due, until",
+    [
+        (lambda w: setattr(w, "_catchup_due", 103.0), 103.0),
+        # A claim that failed: its songs are filed, whatever the pass left.
+        (
+            lambda w: (
+                w.arrivals.songs.update(a=LIB),
+                setattr(w.arrivals, "claim_retry_at", 104.0),
+            ),
+            104.0,
+        ),
+        (lambda w: w._held_userdata.update(a=({}, 80.0)), 80.0),
+        (lambda w: setattr(w, "_full_due", True), None),
+        (lambda w: setattr(w, "_playlists_due", True), None),
+        (lambda w: w.store.local("a", {"playcount": 1}), None),
+    ],
+    ids=["catch-up", "claim", "userdata", "listing", "playlists", "outbox"],
+)
+def test_what_needs_no_pass_is_due_while_one_waits(waiting, due, until, monkeypatch):
+    monkeypatch.setattr(library, "HELD_USERDATA_GRACE", 0.0)
+    w, clock = waiting
+    due(w)
+    assert w._idle_until(SimpleNamespace(settings_owed=False)) == until
+
+
 # -- a show another source shares --------------------------------------------
 
 LOCAL = "/local/Shows/Show/"
