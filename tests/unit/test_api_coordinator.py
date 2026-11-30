@@ -794,6 +794,49 @@ def test_a_pass_that_waits_for_its_retry_runs_no_stage_until_then(store, monkeyp
     assert len(passes) == 2
 
 
+def test_a_rebuilt_library_is_listed_once_its_rows_leave_though_the_pass_failed(
+    store, monkeypatch
+):
+    """Nothing is listed while its rows are leaving, so the ticks wait for
+    the pass; the pass that let them go can still fail on another item, and
+    the wait after that is not the listing's."""
+    from kofin.sync.backends.api import library
+
+    monkeypatch.setattr(library.state, "is_online", lambda: True)
+    store.publish([movie()], library=LIB)
+    store.remember("a", store.state("a").desired, 1, {}, "Movie")
+    store.publish([], library=LIB)
+    store.publish([movie("stuck")], library=LIB2)
+    passes, listed = [], []
+
+    def prepare(w):
+        waits = w._stop_event.wait
+        w._rebuilding.add(LIB)
+        w._full_due, w._catchup_due = True, 0.0
+
+        def reconcile(repair=False):
+            passes.append(library.time.monotonic())
+            if len(passes) == 2:
+                store.forget_many([("a", store.state("a").desired)])
+            raise RuntimeError("stuck")
+
+        def interrupted(seconds):
+            if w._queue.empty():
+                w.userdata([{"ItemId": "z", "Played": True}])
+            return waits(seconds)
+
+        w.native.reconcile = reconcile
+        w._stop_event.wait = interrupted
+        w.full_sync = lambda *a: listed.append(library.time.monotonic())
+
+    w, ran = _loop(store, monkeypatch, ticks=16, prepare=prepare)
+    # An event ends the second failure's wait after a second, and the pass is
+    # not due again before 1015 s.
+    assert passes == [1000.0, 1005.0]
+    assert listed == [1006.5]
+    assert not w._rebuilding and not w._full_due
+
+
 def test_a_settled_worker_catches_up_when_the_catch_up_is_due(store, monkeypatch):
     from kofin.sync.backends.api.library import CATCHUP_INTERVAL
 

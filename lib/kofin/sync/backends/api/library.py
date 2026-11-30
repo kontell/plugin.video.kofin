@@ -673,7 +673,8 @@ class Library(threading.Thread):
         library being rebuilt, and what is done with nothing pending.
         """
         waiting = self._waiting_out_failure()
-        # refresh lists nothing while a rebuilt library's rows are leaving.
+        # refresh has run this tick, so a library still being rebuilt has rows
+        # in Kodi, and nothing is listed until they have left.
         listing = not self._rebuilding
         if (
             self._playlists_due
