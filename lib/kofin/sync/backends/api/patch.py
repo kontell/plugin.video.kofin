@@ -516,10 +516,9 @@ class Applier:
             if record.parent_id not in self._salted:
                 self._salted.add(record.parent_id)
                 self.store.bump_salt(record.parent_id)
-            raise RuntimeError(
-                "scanner did not import Audio; directory salted (%d)"
-                % self.store.salt(record.parent_id)
-            )
+            # Not how often: the same failure has the same text
+            # (library._signature).
+            raise RuntimeError("scanner did not import Audio; directory salted")
         raise RuntimeError("scanner did not import %s" % kind)
 
     def _viewer_edited(

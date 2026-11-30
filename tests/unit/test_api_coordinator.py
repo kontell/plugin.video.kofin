@@ -1009,11 +1009,11 @@ def test_first_content_reloads_the_skin_once_per_kind_and_waits_for_playback(
     playing[0] = False
     w.flush_pending_reload()
     assert builtins == ["ReloadSkin()"]
-    w.apply(
-        SimpleNamespace(
-            reconcile=lambda repair=False: store.remember(SHOW, 1, 11, {}, "Series")
-        )
-    )
+
+    def import_show(repair=False):
+        store.remember(SHOW, 1, 11, {}, "Series")
+
+    w.apply(SimpleNamespace(reconcile=import_show))
     assert builtins == ["ReloadSkin()", "ReloadSkin()"]
     store.publish([movie(Overview="x")] + show_bundle(), library=LIB)
     w.apply(SimpleNamespace(reconcile=lambda repair=False: None))

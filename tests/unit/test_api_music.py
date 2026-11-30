@@ -1568,8 +1568,13 @@ def test_a_directory_the_scanner_skips_is_salted_until_it_imports(
     # song's failure.
     with pytest.raises(RuntimeError, match="remain pending"):
         backend.reconcile()
-    assert "directory salted (1)" in store.state(song["Id"]).error
+    failure = store.state(song["Id"]).error
+    assert "directory salted" in failure
     assert store.salt(folder) == 1
+    # The same failure says the same, which is what its retry waits by.
+    with pytest.raises(RuntimeError, match="remain pending"):
+        backend.reconcile()
+    assert store.state(song["Id"]).error == failure and store.salt(folder) == 2
     assert metadata.folder_label(album, folder, 1).endswith(" 1")
     assert metadata.folder_label(album, folder, 0).endswith(folder)
     tags = metadata.song_tags(song, album)
@@ -1579,7 +1584,7 @@ def test_a_directory_the_scanner_skips_is_salted_until_it_imports(
     monkeypatch.setattr(kodi, "_scan_folder", skipped)
     backend.reconcile()
     assert not store.pending()
-    assert store.salt(folder) == 1
+    assert store.salt(folder) == 2
 
 
 def test_applied_songs_a_half_failed_relisting_removed_are_found_after_the_scan(

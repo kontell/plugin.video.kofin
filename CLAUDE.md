@@ -482,15 +482,19 @@ What remains is kofin's own:
   a stuck show, and a command of the viewer's runs the pass at once. A repair backs off like
   any other pass: the flag stays set until one succeeds, and a failing repair after a complete
   listing ran on every tick. The traceback is logged once, a debug line after, and a repeated
-  failure does not pull the catch-up forward.
+  failure does not pull the catch-up forward. A pass whose scans left songs without a row is such
+  a failure (`SongsLost`) though what it filed stands: each of them ended well, so one that lost
+  as many songs as it filed ran again at once for ever. The failure's text carries no count that
+  moves (the salt's did), and the pass's wait is its own: a tick that fails nothing while it
+  lasts neither ends it nor runs a stage for it (`_idle_until`).
 - **The tick asks `has_pending`, never `pending()`, to test for work.** Loading every pending
   payload twice a second kept the idle service at a third of a core on 31,000 rows.
 - **A tick that finds nothing owed runs no stage until work arrives or a stage is due**
   (`Library._idle_until`, `_work_arrived`). The ticks after it look at the queue, the rows
   Kodi removed, the store's wake, the end of a play and the next deadline (the catch-up, the
-  folder bindings, a held setting, the grace after a play, a song claim's retry), and ask the
-  store nothing: every stage twice a second with nothing to do was 10.6 % of a core on the
-  LibreELEC box, and 0.12 % without. What a play holds back waits idle as well, since the
+  folder bindings, a held setting, the grace after a play, a song claim's retry, a failed
+  pass's), and ask the store nothing: every stage twice a second with nothing to do was 10.6 % of
+  a core on the LibreELEC box, and 0.12 % without. What a play holds back waits idle as well, since the
   server's save at the start of a play comes back while the item plays and is held to its end.
   Work a stage keeps in memory between ticks needs a deadline in `_idle_until` or an arrival in
   `_work_arrived`, and a write another thread makes for the library thread goes through a
