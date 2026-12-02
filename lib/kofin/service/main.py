@@ -1356,6 +1356,13 @@ class Service(xbmc.Monitor):
                     self._dialogs.pop(kind, None)
 
     def _close_dialogs(self) -> None:
+        """Ask Kodi to close every dialog of ours that is open.
+
+        Kodi's app thread runs the close. While Kodi stops the script (a
+        disable, an update, a quit) that thread waits on the stop, so a dialog
+        open then returns only when Kodi cuts the script off; in a restart of
+        the service's own the close ends it at once.
+        """
         with self._dialogs_lock:
             kinds = list(self._dialogs)
         for kind in kinds:

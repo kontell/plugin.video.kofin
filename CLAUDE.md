@@ -1131,7 +1131,10 @@ What remains is kofin's own:
   `halt()` cancels; every wait between two player reads is `halted.wait`, never `xbmc.sleep`;
   and the stop prompt and the SyncPlay menu open their dialogs through the service's
   `modal()`, which the teardown closes. The service halts the manager before it closes them,
-  so an answer read after `halt()` is the close, and nothing acts on it.
+  so an answer read after `halt()` is the close, and nothing acts on it. The close is what ends
+  a dialog in a restart of the service's own; while Kodi stops the script (a disable, an update,
+  a quit), its app thread waits on that stop, and a dialog open then returns only when Kodi cuts
+  the script off at 5 s.
 - **The websocket stops by waking its read loop, never by closing the socket from the
   service thread** (`WSClient.stop`, `ws._wake`). A descriptor closed while `run_forever`
   waits in its select wakes nothing, and the loop sat out the select's 10 s timeout on about
