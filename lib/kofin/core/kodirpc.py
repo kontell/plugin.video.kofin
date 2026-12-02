@@ -1,7 +1,7 @@
 """JSON-RPC calls into Kodi, shared by both processes."""
 
 import json
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from collections.abc import Sequence
 
 import xbmc
@@ -191,8 +191,32 @@ def pause_player() -> bool:
     return _set_playing(False)
 
 
-def _set_playing(play: bool) -> bool:
-    verb = "resume" if play else "pause"
+def toggle_player() -> bool:
+    """Toggle every active player between paused and playing, as a remote's
+    play/pause button does.
+
+    Returns True when the request went out (or no player was active).
+    """
+    return _set_playing("toggle")
+
+
+def _set_playing(play: Union[bool, str]) -> bool:
+    """``Player.PlayPause`` on the audio or video player: True plays, False
+    pauses, ``"toggle"`` toggles.
+
+    **Never call ``xbmc.Player.pause()``.** It waits for Kodi's app thread
+    holding Python's GIL. A script stop Kodi runs off the app thread (any
+    add-on disabled or updated) holds the script manager's lock until the
+    script has ended, which takes the GIL, and the app thread waits for that
+    lock, so a ``pause()`` sent during such a stop never returns and Kodi
+    freezes. ``executeJSONRPC`` releases the GIL for the wait.
+
+    A slideshow's picture player is left alone: what is paused is the media.
+    """
+    if isinstance(play, str):
+        verb = "toggle"
+    else:
+        verb = "resume" if play else "pause"
     active = active_players()
     if not isinstance(active, list):
         LOG.warning("could not read the active players to %s them: %r", verb, active)
@@ -202,6 +226,8 @@ def _set_playing(play: bool) -> bool:
         return True
 
     for player in active:
+        if isinstance(player, dict) and player.get("type") == "picture":
+            continue
         try:
             player_id = int(player["playerid"])
         except Exception as error:

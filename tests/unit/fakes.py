@@ -210,9 +210,11 @@ def _time_object(ms):
 def player_ops_rpc(get_player):
     """A stand-in for ``xbmc.executeJSONRPC`` that drives a fake player.
 
-    kofin stops and resumes the player through JSON-RPC rather than the Python
-    bindings (``xbmc.Player.stop()`` can deadlock, and ``pause()`` is a toggle
-    whose effect lands asynchronously), so a fake player is driven from here.
+    kofin stops, pauses and resumes the player through JSON-RPC rather than
+    the Python bindings, whose ``stop()`` and ``pause()`` can deadlock Kodi,
+    so a fake player is driven from here. A pause or a toggle is the fake's
+    own ``pause()`` where it has one, so its latency and its record of
+    toggles apply as they would to a binding call.
 
     ``get_player`` is a callable returning the fake player, so a fixture can
     hand over one that is created later.
@@ -259,7 +261,16 @@ def player_ops_rpc(get_player):
 
         if method == "Player.PlayPause":
             if player is not None and "play" in params:
-                player.paused = not bool(params["play"])
+                play = params["play"]
+                toggle = getattr(player, "pause", None)
+                # Kodi toggles for "toggle", and for False only while playing.
+                if play == "toggle" or (play is False and not player.paused):
+                    if callable(toggle):
+                        toggle()
+                    else:
+                        player.paused = not player.paused
+                elif play is True:
+                    player.paused = False
 
             return json.dumps({"result": {"speed": 1}})
 

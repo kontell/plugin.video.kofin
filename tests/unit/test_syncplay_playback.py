@@ -20,7 +20,7 @@ class FakePlayer:
     def __init__(self):
         self.playing = True
         self._paused = False
-        # xbmc.Player.pause() posts TMSG_MEDIA_PAUSE and returns; the state a
+        # Kodi's pause toggle lands on the player's own thread; the state a
         # caller reads immediately afterwards is still the old one. With
         # pause_latency=N the next N reads see the stale value before the
         # toggle lands, which is the window a "toggle if it reads paused"

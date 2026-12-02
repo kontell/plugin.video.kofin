@@ -45,8 +45,7 @@ class FakePlayer:
         FakePlayer.actions.append("stop")
 
     def pause(self):
-        FakePlayer.actions.append("pause")
-        FakePlayer.paused = not FakePlayer.paused
+        raise AssertionError("xbmc.Player.pause(): pause through kodirpc")
 
     def playnext(self):
         FakePlayer.actions.append("next")
@@ -72,8 +71,8 @@ def fakes(monkeypatch):
     def answer(query):
         payload = json.loads(query)
         rpc.append(payload)
-        # A Stop, a Pause and an Unpause go over JSON-RPC, not through the
-        # Player binding, so the seam answers the player lookup they make.
+        # Every stop and pause goes over JSON-RPC, not through the Player
+        # binding, so the seam answers the player lookup they make.
         if payload["method"] == "Player.GetActivePlayers":
             return json.dumps({"result": [{"playerid": 1, "type": "video"}]})
         if payload["method"] == "Player.Stop":
@@ -82,7 +81,7 @@ def fakes(monkeypatch):
         if payload["method"] == "Player.PlayPause":
             play = payload["params"]["play"]
             FakePlayer.actions.append(("playpause", play))
-            FakePlayer.paused = not play
+            FakePlayer.paused = not FakePlayer.paused if play == "toggle" else not play
             return json.dumps({"result": {"speed": 0 if FakePlayer.paused else 1}})
         return "{}"
 
@@ -141,6 +140,8 @@ def test_pause_and_unpause_ask_for_a_state_and_only_play_pause_toggles(
     RemoteHandler().handle("Playstate", {"Command": command})
 
     assert FakePlayer.paused is after
+    sent = {"Pause": False, "Unpause": True, "PlayPause": "toggle"}[command]
+    assert FakePlayer.actions == [("playpause", sent)]
 
 
 def test_general_volume_and_navigation(fakes):
