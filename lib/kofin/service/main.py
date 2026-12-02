@@ -69,6 +69,9 @@ SETTINGS_READY_DELAY = 5.0
 # thread returning sooner shortens a stop (core/http.Http, ``abort``).
 LIBRARY_JOIN_SECONDS = 30.0
 
+# How often a transport's backoff reads Kodi's stop flag (_pause_transport).
+PAUSE_SLICE_SECONDS = 0.1
+
 # Server lifecycle websocket messages -> the string announcing them. These are
 # the server telling us it is about to go away; the websocket drop that
 # follows is then explained rather than mysterious.
@@ -183,7 +186,11 @@ class Service(xbmc.Monitor):
         # This generation is tearing down: an Event owned by this generation.
         self._stopping = threading.Event()
         self.credentials = Credentials.load()
-        self.http = Http(abort=self._abort_transport, user_agent=settings.user_agent())
+        self.http = Http(
+            abort=self._abort_transport,
+            pause=self._pause_transport,
+            user_agent=settings.user_agent(),
+        )
         self.api = Api.from_credentials(self.http, self.credentials)
         self.ws: Optional[WSClient] = None
         self.player = Player(self.api, modal=self.modal)
@@ -247,6 +254,22 @@ class Service(xbmc.Monitor):
         ladder would read the Event alone as "carry on".
         """
         return self._stopping.is_set() or self.abortRequested()
+
+    def _pause_transport(self, seconds: float) -> bool:
+        """A retry ladder's backoff, over as soon as the service stops.
+
+        The teardown sets the Event, which wakes the wait at once; Kodi's own
+        stop is a flag the Event does not hear of until the run loop reads it,
+        so the wait is cut in slices to read the flag too. True when the
+        ladder should give up.
+        """
+        end = time.monotonic() + seconds
+        while not self._abort_transport():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            self._stopping.wait(min(left, PAUSE_SLICE_SECONDS))
+        return True
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -635,7 +658,11 @@ class Service(xbmc.Monitor):
         the teardown.
         """
         return Api.from_credentials(
-            Http(abort=self._abort_transport, user_agent=settings.user_agent()),
+            Http(
+                abort=self._abort_transport,
+                pause=self._pause_transport,
+                user_agent=settings.user_agent(),
+            ),
             Credentials.load(),
         )
 

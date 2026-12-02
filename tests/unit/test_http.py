@@ -367,6 +367,38 @@ def test_the_request_already_in_flight_is_still_allowed_to_answer(monkeypatch):
     assert transport.request("GET", "http://s/x").json() == {"ok": 1}
 
 
+def test_a_pause_that_answers_stop_ends_the_ladder_before_another_get(monkeypatch):
+    """The service's pause ends the moment it stops, where a plain sleep held a
+    stop for the rest of the backoff."""
+    asked = []
+    monkeypatch.setattr(http.time, "sleep", lambda seconds: 1 / 0)
+    transport = http.Http(pause=lambda seconds: asked.append(seconds) or True)
+    session = FakeSession([requests.ConnectionError("boom")] * 4)
+    monkeypatch.setattr(transport, "session", lambda: session)
+
+    with pytest.raises(http.Abandoned):
+        transport.request("GET", "http://s/x")
+
+    assert len(session.calls) == 1
+    assert len(asked) == 1 and 0.5 <= asked[0] <= 0.75
+
+
+def test_a_pause_waits_out_every_backoff_in_place_of_the_sleep(monkeypatch):
+    asked = []
+    monkeypatch.setattr(http.time, "sleep", lambda seconds: 1 / 0)
+    transport = http.Http(pause=lambda seconds: asked.append(seconds) or False)
+    session = FakeSession(
+        [requests.ConnectionError("boom")] * 3 + [FakeResponse(200, {"ok": 1})]
+    )
+    monkeypatch.setattr(transport, "session", lambda: session)
+
+    assert transport.request("GET", "http://s/x").json() == {"ok": 1}
+    assert len(session.calls) == 4
+    assert [low <= s <= low * 1.5 for low, s in zip((0.5, 1.0, 2.0), asked)] == [
+        True
+    ] * 3
+
+
 def test_without_an_abort_the_ladder_is_unchanged(monkeypatch):
     """The plugin process has no teardown to serve and passes none."""
     transport, session = make_http(

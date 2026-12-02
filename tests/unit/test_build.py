@@ -21,6 +21,7 @@ def test_package_excludes_repo_docs():
     assert "README.md" not in names
     assert "CONTRIBUTING.md" not in names
     assert "CLAUDE.md" not in names
+    assert "changelog.txt" not in names
     assert "addon.xml" in names
     script = open(
         os.path.join(REPO_ROOT, "tools", "dev-install.sh"), encoding="utf-8"
@@ -50,7 +51,7 @@ def test_save_to_jellyfin_is_hidden_in_kofin_playlist_folders():
     root = ET.parse(os.path.join(REPO_ROOT, "addon.xml")).getroot()
     visible = ""
     for item in root.iter("item"):
-        if item.get("library") == "context_playlist.py":
+        if item.get("library") == "lib/context_playlist.py":
             visible = item.findtext("visible") or ""
     assert "playlists/music/Kofin/" in visible
     assert "playlists/video/Kofin/" in visible

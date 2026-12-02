@@ -234,7 +234,13 @@ class StdlibHttp(Http):
         if self._abort is not None and self._abort():
             raise Abandoned("%s %s: not sent, stopping" % (method, url))
         result: Response = run_ladder(
-            method, url, retries, attempt, _TRANSPORT_ERRORS, abort=self._abort
+            method,
+            url,
+            retries,
+            attempt,
+            _TRANSPORT_ERRORS,
+            abort=self._abort,
+            pause=self._pause,
         )
         return result
 

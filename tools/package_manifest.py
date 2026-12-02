@@ -36,6 +36,9 @@ EXCLUDE_TOP = {
     "requirements-dev.txt",
     "README.md",
     "CONTRIBUTING.md",
+    # Kodi reads changelog.txt only when <news> is empty, and <news> carries its
+    # top entry; the release workflow reads it from the checkout.
+    "changelog.txt",
     ".gitignore",
     ".github",
     ".vscode",

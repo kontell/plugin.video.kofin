@@ -1,46 +1,45 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.kofin" name="Kofin" version="1.0.2" provider-name="kontell">
   <requires>
-    <import addon="xbmc.addon" version="21.90.802"/>
     <import addon="xbmc.python" version="3.1.0"/>
     <import addon="script.module.requests" version="2.22.0+matrix.1"/>
     <import addon="script.module.websocket" version="1.6.4"/>
     <import addon="script.kofin.lyrics" version="0.1.0" optional="true"/>
   </requires>
-  <extension point="xbmc.python.pluginsource" library="default.py">
+  <extension point="xbmc.python.pluginsource" library="lib/default.py">
     <provides>video audio</provides>
     <medialibraryscanpath content="movies">/native/</medialibraryscanpath>
     <medialibraryscanpath content="tvshows">/native/</medialibraryscanpath>
     <medialibraryscanpath content="musicvideos">/native/</medialibraryscanpath>
   </extension>
-  <extension point="xbmc.service" library="service.py"/>
+  <extension point="xbmc.service" library="lib/service.py"/>
   <extension point="kodi.context.item">
     <menu id="kodi.core.main">
-      <item library="context_manage.py">
+      <item library="lib/context_manage.py">
         <label>30502</label>
         <visible>[!String.IsEmpty(ListItem.Property(kofin.id)) | [!String.IsEmpty(ListItem.DBID) + [String.IsEqual(ListItem.DBTYPE,movie) | String.IsEqual(ListItem.DBTYPE,episode) | String.IsEqual(ListItem.DBTYPE,musicvideo) | String.IsEqual(ListItem.DBTYPE,tvshow) | String.IsEqual(ListItem.DBTYPE,season) | String.IsEqual(ListItem.DBTYPE,set) | String.IsEqual(ListItem.DBTYPE,song) | String.IsEqual(ListItem.DBTYPE,album) | String.IsEqual(ListItem.DBTYPE,artist)]] | [String.IsEqual(Container.FolderPath,library://music/kofin/) + String.Contains(ListItem.FileNameAndPath,library://music/kofin/kofinmusic)]]</visible>
       </item>
-      <item library="context_play.py">
+      <item library="lib/context_play.py">
         <label>30010</label>
         <visible>[String.IsEqual(ListItem.DBTYPE,movie) | String.IsEqual(ListItem.DBTYPE,episode) | String.IsEqual(ListItem.DBTYPE,musicvideo) | [!String.IsEmpty(ListItem.Property(kofin.id)) + String.IsEqual(ListItem.DBTYPE,video)]] + [!String.IsEmpty(ListItem.Property(kofin.id)) | !String.IsEmpty(ListItem.DBID)] + !String.IsEmpty(Window(Home).Property(kofin.context.bitrates))</visible>
       </item>
-      <item library="context_streams.py" args="both">
+      <item library="lib/context_streams.py" args="both">
         <label>30613</label>
         <visible>ListItem.IsPlaying + String.IsEqual(Window(Home).Property(kofin.playing.menu),both)</visible>
       </item>
-      <item library="context_streams.py" args="audio">
+      <item library="lib/context_streams.py" args="audio">
         <label>30614</label>
         <visible>ListItem.IsPlaying + String.IsEqual(Window(Home).Property(kofin.playing.menu),audio)</visible>
       </item>
-      <item library="context_streams.py" args="subtitle">
+      <item library="lib/context_streams.py" args="subtitle">
         <label>30615</label>
         <visible>ListItem.IsPlaying + String.IsEqual(Window(Home).Property(kofin.playing.menu),subtitle)</visible>
       </item>
-      <item library="context_playlist.py">
+      <item library="lib/context_playlist.py">
         <label>30841</label>
         <visible>[String.EndsWith(ListItem.FileNameAndPath,.m3u) | String.EndsWith(ListItem.FileNameAndPath,.m3u8)] + !String.Contains(ListItem.FileNameAndPath,playlists/music/Kofin/) + !String.Contains(ListItem.FileNameAndPath,playlists/video/Kofin/)</visible>
       </item>
-      <item library="context_download_playlist.py">
+      <item library="lib/context_download_playlist.py">
         <label>30708</label>
         <visible>String.EndsWith(ListItem.FileNameAndPath,.m3u8) + String.Contains(ListItem.FileNameAndPath,playlists/music/Kofin/)</visible>
       </item>

@@ -84,7 +84,7 @@ PR zips are Actions artifacts only; production install zips come from published 
 
 ## Architecture
 
-**Two processes, three entry points.** `default.py` → `lib/kofin/plugin/router.py` handles every `plugin://` invocation (browse, play, settings buttons); `service.py` → `lib/kofin/service/main.py` is the long-running background service (sync, websocket, player monitoring, SyncPlay); `context_*.py` are context-menu shims. The plugin process is short-lived and must stay thin — anything stateful belongs to the service.
+**Two processes, three entry points.** `lib/default.py` → `lib/kofin/plugin/router.py` handles every `plugin://` invocation (browse, play, settings buttons); `lib/service.py` → `lib/kofin/service/main.py` is the long-running background service (sync, websocket, player monitoring, SyncPlay); `lib/context_*.py` are context-menu shims. They sit in `lib/` because Kodi puts a script's own folder first on its `sys.path`, so `import kofin` resolves with no path edit, which the official repository's reviewers ask add-ons not to make. The plugin process is short-lived and must stay thin — anything stateful belongs to the service.
 
 **Cross-process traffic is closed-world.** `core/ipc.py` is the registry of every NotifyAll message kofin sends — nothing may notify a string not declared there. `core/state.py` holds the *only* shared live state (a handful of window properties); anything else "must argue its way into this module". This replaces the fork's ~30 ad-hoc window properties.
 
