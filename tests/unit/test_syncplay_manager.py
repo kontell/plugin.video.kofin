@@ -3,6 +3,9 @@ client requirements of SYNCPLAY.md (§2 negotiation, §5.1 command gating,
 §5.3 queue idempotency, §5.4 snapshots, §6 versioning, §9 membership
 lifecycle), plus the kicked probe, the group flag and the Hello transport."""
 
+import threading
+from contextlib import contextmanager
+
 import pytest
 
 import kofin.syncplay.holds as holds_module
@@ -10,7 +13,13 @@ import kofin.syncplay.manager as manager_module
 import kofin.syncplay.playback as playback_module
 from kofin.syncplay import utils
 from kofin.syncplay.manager import SyncPlayManager
-from tests.unit.fakes import FakeAddon, FakeWindow, player_ops_rpc
+from tests.unit.fakes import (
+    FakeAddon,
+    FakeWindow,
+    InstantEvent,
+    player_ops_rpc,
+    refused_modal,
+)
 
 
 def now_iso(delta_ms=0):
@@ -103,6 +112,9 @@ class InertTimer:
 
     def cancel(self):
         pass
+
+    def is_alive(self):
+        return False
 
 
 @pytest.fixture
@@ -249,6 +261,7 @@ def test_stop_survives_a_refused_leave(manager, monkeypatch):
 @pytest.fixture
 def manager():
     m = SyncPlayManager(None, FakePlayer())
+    m.halted = InstantEvent()
     # Deterministic tests: run posted work inline, silence UI, stub REST.
     m._post = lambda func, *args: func(*args)
     m._toast = lambda *a, **k: None
@@ -2035,6 +2048,66 @@ class TestStoppedPrompt:
         assert manager._api.named("syncplay_stop") == []
         assert manager.in_group()
 
+    def test_the_prompt_opens_through_the_service_modal(self, manager, monkeypatch):
+        """So that the service's teardown closes it."""
+        opened = []
+
+        @contextmanager
+        def modal(kind):
+            opened.append(kind)
+            yield
+
+        manager.modal = modal
+        join(manager)
+
+        self._prompt(manager, monkeypatch, 0)
+
+        assert opened == ["selectdialog"]
+
+    def test_an_answer_after_halt_is_the_dialog_closing(self, manager, monkeypatch):
+        """The service halts SyncPlay and then closes the prompt, which answers
+        as if dismissed: that must not make this member a spectator."""
+        join(manager)
+
+        def closed():
+            manager.halt()
+            return -1
+
+        self._prompt(manager, monkeypatch, -1, on_select=closed)
+
+        assert manager.ignore_wait is False
+        assert manager._api.named("syncplay_set_ignore_wait") == []
+        assert manager._api.named("syncplay_stop") == []
+        assert manager.in_group()
+
+    def test_a_refused_prompt_changes_nothing(self, manager, monkeypatch):
+        """Once the service is stopping its modal refuses the prompt: nothing
+        is asked, and the member is not made a spectator."""
+        manager.modal = refused_modal
+        join(manager)
+
+        asked = self._prompt(manager, monkeypatch, -1)
+
+        assert asked == []
+        assert manager.ignore_wait is False
+        assert manager._api.named("syncplay_set_ignore_wait") == []
+        assert manager.in_group()
+
+    def test_a_halt_ends_the_grace_before_the_prompt(self, manager, monkeypatch):
+        monkeypatch.setattr(utils, "STOP_PROMPT_GRACE", 30.0)
+        manager.halted = threading.Event()
+        join(manager)
+        FakeDialog.asked = []
+        monkeypatch.setattr(holds_module.xbmcgui, "Dialog", FakeDialog)
+        prompt = threading.Thread(target=manager.holds._prompt)
+        prompt.start()
+
+        manager.halt()
+        prompt.join(1)
+
+        assert not prompt.is_alive()
+        assert FakeDialog.asked == []
+
     def test_leave_honoured_even_when_superseded(self, manager, monkeypatch):
         join(manager)
 
@@ -2049,6 +2122,52 @@ class TestStoppedPrompt:
         self._prompt(manager, monkeypatch, 2, on_select=answer)
 
         assert not manager.in_group()
+
+
+class TestTimersEndWithTheManager:
+    """Kodi lets a script end only once every thread it started has ended,
+    and its quit waits for the script: a SyncPlay timer still counting down
+    held Kodi's exit for the rest of its interval."""
+
+    def test_halt_cancels_a_timer_and_its_thread_ends(self, manager):
+        fired = []
+        timer = manager.later(30, fired.append, 1)
+        assert timer is not None and timer.is_alive()
+
+        manager.halt()
+        timer.join(1)
+
+        assert not timer.is_alive()
+        assert fired == []
+
+    def test_no_timer_starts_once_halted(self, manager):
+        manager.halt()
+        assert manager.later(0.01, lambda: None) is None
+
+    def test_a_timer_that_has_fired_is_not_kept(self, manager):
+        fired = threading.Event()
+        timer = manager.later(0.01, fired.set)
+        assert fired.wait(2)
+        timer.join(1)
+
+        manager.later(30, lambda: None)
+
+        assert timer not in manager._timers
+        manager.halt()
+
+    def test_stop_ends_the_load_watchdog(self, manager):
+        """The 45 s watchdog every group load arms."""
+        join(manager)
+        manager.providers = FakeProviders()
+        manager._start_item("item-1", "pli-1")
+        armed = list(manager._timers)
+        assert armed and all(timer.is_alive() for timer in armed)
+
+        manager.stop()
+        for timer in armed:
+            timer.join(1)
+
+        assert not any(timer.is_alive() for timer in armed)
 
 
 class TestStopPending:
@@ -2601,6 +2720,9 @@ class TestLoadWatchdogGeneration:
 
             def start(self):
                 pass
+
+            def is_alive(self):
+                return False
 
             @property
             def daemon(self):

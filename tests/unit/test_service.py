@@ -7,6 +7,7 @@ import pytest
 from kofin.core import ipc, state
 from kofin.core.urls import play_path
 from kofin.service.main import LOST_TOAST_GRACE_SECONDS, Backoff, Service
+from kofin.service.ports import DialogRefused
 from tests.unit.fakes import FakeAddon, FakeLibrary, FakeWindow
 
 # How long a stray worker is given to finish before it is called a leak. Only
@@ -524,6 +525,9 @@ class RecordingSyncPlay:
     def on_notification(self, message_type, data):
         self.events.append((message_type, data))
 
+    def halt(self):
+        self.events.append("halt")
+
     def stop(self, leave=True):
         self.stopped = True
 
@@ -756,6 +760,31 @@ def test_shutdown_stops_syncplay():
     assert manager.stopped is True
     assert service.syncplay is None
     assert service.player.syncplay is None
+
+
+def test_shutdown_halts_syncplay_before_it_closes_the_dialogs(monkeypatch):
+    """A SyncPlay dialog the teardown closes answers as if dismissed; halted
+    first, SyncPlay reads that answer as the close and acts on nothing."""
+    service = Service()
+    manager = RecordingSyncPlay()
+    service.syncplay = manager
+    monkeypatch.setattr(
+        service, "_close_dialogs", lambda: manager.events.append("close dialogs")
+    )
+    service._shutdown()
+    assert manager.events[:2] == ["halt", "close dialogs"]
+    assert manager.stopped is True
+
+
+def test_the_syncplay_manager_opens_its_dialogs_through_the_service():
+    FakeAddon.store["syncPlayEnabled"] = "true"
+    service = Service()
+    service._start_syncplay()
+    try:
+        assert service.syncplay is not None
+        assert service.syncplay.modal == service.modal  # type: ignore[attr-defined]
+    finally:
+        service._stop_syncplay()
 
 
 # --- connection notifications ------------------------------------------------
@@ -2146,6 +2175,92 @@ def test_shutdown_closes_the_dialogs_the_service_has_open(monkeypatch):
         "Dialog.Close(selectdialog,true)",
         "Dialog.Close(yesnodialog,true)",
     ]
+
+
+def test_a_dialog_asked_for_once_the_service_is_stopping_never_opens():
+    """The teardown closes the dialogs on its list once: one that opened after
+    it took the list would stay up with nothing to close it."""
+    service = Service()
+    service._stopping.set()
+    opened = []
+
+    with pytest.raises(DialogRefused):
+        with service.modal("selectdialog"):
+            opened.append("selectdialog")
+
+    assert opened == []
+    assert service._dialogs == {}
+
+
+def test_the_teardown_refuses_dialogs_before_it_lists_the_open_ones(monkeypatch):
+    service = Service()
+    refusing = []
+    monkeypatch.setattr(
+        service, "_close_dialogs", lambda: refusing.append(service._stopping.is_set())
+    )
+
+    service._shutdown()
+
+    assert refusing and all(refusing)
+
+
+def test_a_dialog_still_open_is_closed_again(monkeypatch):
+    """A dialog admitted just before the teardown's close can open after it,
+    where the close finds nothing: the close goes once more."""
+    from kofin.service import main as main_module
+
+    monkeypatch.setattr(main_module, "DIALOG_RECLOSE_SECONDS", 0.05)
+    service = Service()
+    builtins = []
+    monkeypatch.setattr("xbmc.executebuiltin", lambda command: builtins.append(command))
+
+    with service.modal("selectdialog"):
+        closed_at = time.monotonic()
+        service._close_dialogs()
+        service._close_dialogs_again(closed_at)
+
+    assert builtins == ["Dialog.Close(selectdialog,true)"] * 2
+
+
+def test_the_second_close_waits_only_while_a_dialog_is_open(monkeypatch):
+    """The wait ends as the last dialog returns, and nothing is closed twice."""
+    from kofin.service import main as main_module
+
+    monkeypatch.setattr(main_module, "DIALOG_RECLOSE_SECONDS", 5.0)
+    service = Service()
+    builtins = []
+    monkeypatch.setattr("xbmc.executebuiltin", lambda command: builtins.append(command))
+    opened = threading.Event()
+
+    def dialog():
+        with service.modal("selectdialog"):
+            opened.set()
+            time.sleep(0.1)
+
+    worker = threading.Thread(target=dialog)
+    worker.start()
+    assert opened.wait(5)
+    closed_at = time.monotonic()
+    service._close_dialogs()
+    service._close_dialogs_again(closed_at)
+    took = time.monotonic() - closed_at
+    worker.join(5)
+
+    assert builtins == ["Dialog.Close(selectdialog,true)"]
+    assert took < 2.0
+
+
+def test_the_teardown_closes_again_before_it_joins_the_dialog_workers(monkeypatch):
+    service = Service()
+    order = []
+    monkeypatch.setattr(
+        service, "_close_dialogs_again", lambda closed_at: order.append("again")
+    )
+    monkeypatch.setattr(service, "_join_workers", lambda: order.append("join"))
+
+    service._shutdown()
+
+    assert order == ["again", "join"]
 
 
 def test_nothing_starts_once_the_service_is_stopping(monkeypatch):

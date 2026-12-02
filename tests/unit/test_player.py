@@ -5,7 +5,7 @@ import pytest
 
 from kofin.core import state
 from kofin.service.player import PLAY_STATE_SETTLE_SECONDS, PlaybackEnd, Player
-from tests.unit.fakes import FakeAddon, FakeWindow
+from tests.unit.fakes import FakeAddon, FakeWindow, refused_modal
 
 
 class RecordingApi:
@@ -901,6 +901,26 @@ def test_prompt_keeps_the_item_on_no(monkeypatch):
     player._delete_prompt(finished_item())
 
     assert api.deleted == []
+
+
+def test_refused_prompts_delete_and_remove_nothing(monkeypatch):
+    """Once the service is stopping its modal refuses both prompts."""
+    from kofin.service import player as player_module
+
+    player, api = make_player(monkeypatch)
+    player._modal = refused_modal
+    dialog = prompt_dialog(monkeypatch, answer=True)
+    notified = []
+    monkeypatch.setattr(
+        player_module.ipc, "notify", lambda m, d=None: notified.append((m, d))
+    )
+
+    player._delete_prompt(finished_item())
+    player._remove_download_prompt("d1", "Some Film")
+
+    assert dialog.asked == []
+    assert api.deleted == []
+    assert notified == []
 
 
 def test_a_failed_delete_notifies_and_does_not_raise(monkeypatch):

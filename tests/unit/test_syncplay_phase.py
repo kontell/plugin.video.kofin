@@ -11,7 +11,7 @@ import pytest
 import kofin.syncplay.manager as manager_module
 from kofin.syncplay import utils
 from kofin.syncplay.manager import SyncPlayManager
-from tests.unit.fakes import FakeAddon, FakeWindow
+from tests.unit.fakes import FakeAddon, FakeWindow, InstantEvent
 from tests.unit.test_syncplay_manager import (
     FakePlayer,
     FakeProviders,
@@ -37,6 +37,7 @@ def kodi_fakes(monkeypatch):
 @pytest.fixture
 def manager():
     m = SyncPlayManager(None, FakePlayer())
+    m.halted = InstantEvent()
     m._post = lambda func, *args: func(*args)
     m._toast = lambda *a, **k: None
     m.enabled = lambda: True

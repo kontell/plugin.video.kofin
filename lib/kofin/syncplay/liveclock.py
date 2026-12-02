@@ -224,7 +224,7 @@ class LiveClock:
             hold_ms / 1000.0,
         )
         controller.ensure_paused()
-        utils.later(
+        controller.manager.later(
             hold_ms / 1000.0,
             controller.manager._post,
             self._resume,

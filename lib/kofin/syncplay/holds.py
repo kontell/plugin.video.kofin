@@ -10,6 +10,7 @@ import xbmcgui
 
 from kofin.core import settings
 from kofin.core.log import Logger
+from kofin.service.ports import DialogRefused
 from kofin.syncplay import utils
 from kofin.syncplay.providers import JELLYFIN
 from kofin.syncplay.utils import FOLLOWING, Phase
@@ -81,7 +82,7 @@ class LocalStarts:
             LOG.warning("Held start was never adopted; releasing the hold")
             self.release()
 
-        utils.later(utils.HOLD_RELEASE_TIMEOUT, self.manager._post, check)
+        self.manager.later(utils.HOLD_RELEASE_TIMEOUT, self.manager._post, check)
 
     def _done(self, reason: str) -> None:
         """How long a boundary hold lasted, and what ended it."""
@@ -160,7 +161,7 @@ class LocalStarts:
                 self._give_back()
                 return
 
-            utils.later(
+            manager.later(
                 utils.FORWARD_RETRY_INTERVAL,
                 manager._post,
                 self.forward,
@@ -419,19 +420,28 @@ class LocalStarts:
             if not manager.in_group() or self._superseded():
                 return
 
-            time.sleep(utils.STOP_PROMPT_POLL)
+            if manager.halted.wait(utils.STOP_PROMPT_POLL):
+                return
 
         if not manager.in_group() or self._superseded():
             return
 
-        selection = xbmcgui.Dialog().select(
-            settings.localized(30568),
-            [
-                settings.localized(30584),
-                settings.localized(30580),
-                settings.localized(30562),
-            ],
-        )
+        try:
+            with manager.modal("selectdialog"):
+                selection = xbmcgui.Dialog().select(
+                    settings.localized(30568),
+                    [
+                        settings.localized(30584),
+                        settings.localized(30580),
+                        settings.localized(30562),
+                    ],
+                )
+        except DialogRefused:
+            return
+
+        if manager.halted.is_set():
+            # The service closed the dialog as it stopped.
+            return
 
         if selection == 2:
             manager.leave_group()

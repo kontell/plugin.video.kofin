@@ -5,6 +5,7 @@ is the service's business.
 """
 
 import json
+import socket
 import threading
 import time
 from http import HTTPStatus
@@ -22,6 +23,8 @@ RECONNECT_SECONDS = 10
 # Between attempts once the server has refused the session: the token is
 # what fails, and only a new login changes it.
 REJECTED_RETRY_SECONDS = 300
+# How often the wait between attempts reads the stop flag.
+STOP_POLL_SECONDS = 0.25
 # The half-open verdict: a healthy socket never goes this long without an
 # inbound frame, because the server echoes every KeepAlive _KeepAlive sends
 # (and pushes ForceKeepAlive on its own). Two missed echoes plus grace.
@@ -114,7 +117,9 @@ class WSClient(threading.Thread):
         self._on_event = on_event
         self._on_connected = on_connected
         self._on_disconnected = on_disconnected
-        self._stop = False
+        # Not ``_stop``: threading.Thread on Python 3.12 and earlier calls
+        # self._stop() when join() or is_alive() finds the thread ended.
+        self._stopping = False
         # Whether the socket is currently up: run_forever returns on every
         # failure and the run loop retries, so the flag is what turns that
         # stream into one edge per actual transition.
@@ -133,7 +138,7 @@ class WSClient(threading.Thread):
         # leaks past a service restart. Module-global to websocket-client,
         # which is fine — kofin owns the only websocket in this process.
         websocket.setdefaulttimeout(10)
-        while not self._stop:
+        while not self._stopping:
             # A fresh app per attempt, because WebSocketApp.teardown() is
             # one-shot per instance: ``has_done_teardown`` is set in
             # __init__ and never reset by run_forever (websocket-client
@@ -144,7 +149,7 @@ class WSClient(threading.Thread):
             # in place, and the next run_forever raises "socket is already
             # opened".
             self._app = self._build_app()
-            if self._stop:
+            if self._stopping:
                 break
             # No ping_timeout and no reconnect=. ping_timeout tears healthy
             # connections down: the server's own 2-minute keepalive ping
@@ -160,18 +165,36 @@ class WSClient(threading.Thread):
                 # Reconnection is this loop's job and it cannot do it from
                 # inside a traceback.
                 LOG.exception("websocket attempt failed")
-            # A Monitor for this wait only. Kodi queues a callback per
-            # announcement for every Monitor object alive, in one queue for
-            # the whole process, and only the thread that made the object can
-            # take its callbacks off it -- which it does inside waitForAbort
-            # and nowhere else. This thread sits in run_forever for as long as
-            # the socket is up, and every Python thread in Kodi walks that
-            # queue on each of its own waits
-            # (RetardedAsyncCallbackHandler::makePendingCalls).
             wait = REJECTED_RETRY_SECONDS if self.rejected else RECONNECT_SECONDS
-            if self._stop or xbmc.Monitor().waitForAbort(wait):
+            if self._stopping or self._wait_between_attempts(wait):
                 break
         LOG.debug("websocket thread exit")
+
+    def _wait_between_attempts(self, seconds: float) -> bool:
+        """Wait ``seconds`` before the next attempt; True once Kodi aborts the
+        script or stop() is called.
+
+        A Monitor for this wait only. Kodi queues a callback per announcement
+        for every Monitor object alive, in one queue for the whole process, and
+        only the thread that made the object can take its callbacks off it --
+        which it does inside waitForAbort and nowhere else. This thread sits in
+        run_forever for as long as the socket is up, and every Python thread in
+        Kodi walks that queue on each of its own waits
+        (RetardedAsyncCallbackHandler::makePendingCalls).
+
+        Nothing but Kodi's abort ends a waitForAbort early, so the wait goes in
+        slices of STOP_POLL_SECONDS with the stop flag read between them. No
+        slice is zero, which waitForAbort reads as no limit.
+        """
+        monitor = xbmc.Monitor()
+        deadline = time.monotonic() + seconds
+        while not self._stopping:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if monitor.waitForAbort(min(left, STOP_POLL_SECONDS)):
+                return True
+        return True
 
     def _build_app(self) -> "websocket.WebSocketApp":
         return NoRedirectApp(
@@ -184,44 +207,39 @@ class WSClient(threading.Thread):
         )
 
     def stop(self) -> None:
-        self._stop = True
+        self._stopping = True
         if self._keepalive is not None:
             self._keepalive.stop()
             self._keepalive = None
         app = self._app
-        # The raw-socket handle is taken before close(): WebSocketApp.close()
-        # drops its reference on the way through, and the escalation below
-        # needs something left to sever.
+        # The socket is taken before the wake: the read loop's teardown drops
+        # the app's reference, and the close below needs one.
         sock = getattr(app, "sock", None)
         if app is not None:
-            try:
-                app.close()
-            except Exception as error:  # pragma: no cover - defensive
-                LOG.debug("websocket close failed: %s", error)
-        if not self.is_alive():
-            return
-        self.join(timeout=5)
-        if not self.is_alive():
-            return
-        # The graceful close did not unblock the receive loop. That is what a
-        # close handshake that raised looks like: the descriptor stays open,
-        # recv() keeps delivering, and the thread outlives every deadline —
-        # which blocks Kodi's script finalisation outright ("waiting on
-        # thread"), because Kodi will not finalise a script while a thread it
-        # started is alive. WebSocket.shutdown() closes the raw socket with no
-        # handshake, which fails the pending recv immediately.
+            app.keep_running = False
+            _wake(sock)
+        if self.is_alive():
+            self.join(timeout=5)
+        # WebSocket.shutdown() closes the raw socket with no handshake. After a
+        # wake it is the descriptor's only close: the loop's teardown calls
+        # WebSocket.close(), which does nothing once the close frame has gone.
+        # A recv the wake did not end fails on it at once, and Kodi will not
+        # finalise a script while a thread it started is alive ("waiting on
+        # thread").
         try:
             if sock is not None:
                 sock.shutdown()
         except Exception as error:  # pragma: no cover - defensive
             LOG.debug("websocket shutdown failed: %s", error)
+        if not self.is_alive():
+            return
         self.join(timeout=5)
         if self.is_alive():  # pragma: no cover - watchdog logging only
             LOG.warning("websocket thread did not stop within deadline")
 
     def _handle_open(self, app: "websocket.WebSocketApp") -> None:
         self.rejected = False
-        if self._stop:
+        if self._stopping:
             # A connect completing while stop() tears the client down must
             # not restart the machinery: the keepalive it would spawn has no
             # stop() left to run it down, and the connected callback would
@@ -255,7 +273,7 @@ class WSClient(threading.Thread):
         was_connected = self._connected
         self._connected = False
 
-        if not was_connected or self._stop:
+        if not was_connected or self._stopping:
             return
 
         LOG.debug("websocket disconnected (%s %s)", status_code, message)
@@ -292,7 +310,7 @@ class WSClient(threading.Thread):
         return True
 
     def _handle_message(self, app: "websocket.WebSocketApp", raw: str) -> None:
-        if self._stop:
+        if self._stopping:
             # A stopped client hands its owner nothing: the service is
             # mid-teardown and the objects the callback reaches — the
             # Library, the kofin database — may already be gone.
@@ -333,6 +351,32 @@ class WSClient(threading.Thread):
                     self._on_rejected()
                 except Exception:
                     LOG.exception("rejected-session callback failed")
+
+
+def _wake(sock: Any) -> None:
+    """End run_forever's read loop from another thread: a close frame, then a
+    shutdown of the socket under the loop. The descriptor stays open, for the
+    caller to close once the loop has ended.
+
+    WebSocketApp.close() closes the descriptor from this thread instead, and
+    one closed while the loop waits in its select wakes nothing, so the loop
+    waits out the select's timeout (websocket-client 1.6.4, Dispatcher.read).
+    A shutdown leaves the descriptor open and readable: the loop wakes, finds
+    keep_running off, and ends.
+    """
+    if sock is None:
+        return
+    try:
+        sock.send_close()
+    except Exception as error:
+        LOG.debug("websocket close frame not sent: %s", error)
+    raw = getattr(sock, "sock", None)
+    if raw is None:
+        return
+    try:
+        raw.shutdown(socket.SHUT_RDWR)
+    except OSError as error:
+        LOG.debug("websocket socket shutdown failed: %s", error)
 
 
 class _KeepAlive(threading.Thread):

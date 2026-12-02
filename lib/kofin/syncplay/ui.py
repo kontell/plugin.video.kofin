@@ -1,7 +1,10 @@
 """SyncPlay menu: list/create/join groups, or manage the current one.
 
 Blocks on dialogs; the service runs it on a dedicated worker thread, never on
-the notification loop.
+the notification loop. Every dialog opens through the manager's ``modal``, so
+the service's teardown closes it, or refuses it once the teardown has begun,
+which ends the menu. An answer read once the manager has halted is that close,
+acted on by nothing.
 """
 
 from typing import TYPE_CHECKING, Union
@@ -10,6 +13,7 @@ import xbmcgui
 
 from kofin.core import settings, toast
 from kofin.core.log import Logger
+from kofin.service.ports import DialogRefused
 
 if TYPE_CHECKING:
     from kofin.syncplay.manager import SyncPlayManager
@@ -19,10 +23,13 @@ LOG = Logger(__name__)
 
 
 def show_menu(manager: "SyncPlayManager") -> None:
-    if manager.in_group():
-        _group_menu(manager)
-    else:
-        _join_menu(manager)
+    try:
+        if manager.in_group():
+            _group_menu(manager)
+        else:
+            _join_menu(manager)
+    except DialogRefused:
+        LOG.debug("SyncPlay menu not shown: the service is stopping")
 
 
 def _join_menu(manager: "SyncPlayManager") -> None:
@@ -46,21 +53,23 @@ def _join_menu(manager: "SyncPlayManager") -> None:
 
     labels.append(settings.localized(30561))  # New group…
 
-    selection = xbmcgui.Dialog().select(settings.localized(30560), labels)
+    with manager.modal("selectdialog"):
+        selection = xbmcgui.Dialog().select(settings.localized(30560), labels)
 
-    if selection < 0:
+    if selection < 0 or manager.halted.is_set():
         return
 
     if selection < len(groups):
         manager.join_group(groups[selection]["GroupId"])
         return
 
-    name = xbmcgui.Dialog().input(
-        settings.localized(30567),
-        defaultt=settings.get_str("displayUser") or "Kodi",
-    )
+    with manager.modal("virtualkeyboard"):
+        name = xbmcgui.Dialog().input(
+            settings.localized(30567),
+            defaultt=settings.get_str("displayUser") or "Kodi",
+        )
 
-    if name:
+    if name and not manager.halted.is_set():
         manager.new_group(name)
 
 
@@ -80,16 +89,21 @@ def _group_menu(manager: "SyncPlayManager") -> None:
         ),
     ]
 
-    selection = xbmcgui.Dialog().select(
-        "%s: %s" % (settings.localized(30560), group_name), options
-    )
+    with manager.modal("selectdialog"):
+        selection = xbmcgui.Dialog().select(
+            "%s: %s" % (settings.localized(30560), group_name), options
+        )
+
+    if manager.halted.is_set():
+        return
 
     if selection == 0:
         manager.leave_group()
     elif selection == 1:
-        xbmcgui.Dialog().ok(
-            "%s - %s" % (settings.localized(30560), group_name), members or "?"
-        )
+        with manager.modal("okdialog"):
+            xbmcgui.Dialog().ok(
+                "%s - %s" % (settings.localized(30560), group_name), members or "?"
+            )
     elif selection == 2:
         manager.request_resync()
     elif selection == 3:

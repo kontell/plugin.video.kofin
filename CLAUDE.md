@@ -1123,6 +1123,23 @@ What remains is kofin's own:
   stop keeps the position alone. A queued play that names one leaves the play queue only by
   its claim or by the service's sweep, which closes it first (`state.close_stale_live_streams`,
   after a minute unclaimed): expiry, a claim's older duplicates and a clear leave it in place.
+- **Nothing SyncPlay starts outlives its manager** (`SyncPlayManager.later`, `halt`). Kodi
+  lets a script end only once every thread it started has ended, daemon threads included
+  (`kodi-addon-lifecycle`), and its quit waits for the script with no limit: the 45 s load
+  watchdog, a `threading.Timer` like every SyncPlay timer, froze Kodi's window on quit for
+  the rest of its 45 s after a group load. Every timer is the manager's `later()`, which
+  `halt()` cancels; every wait between two player reads is `halted.wait`, never `xbmc.sleep`;
+  and the stop prompt and the SyncPlay menu open their dialogs through the service's
+  `modal()`, which the teardown closes. The service halts the manager before it closes them,
+  so an answer read after `halt()` is the close, and nothing acts on it. The close is what ends
+  a dialog in a restart of the service's own; while Kodi stops the script (a disable, an update,
+  a quit), its app thread waits on that stop, and a dialog open then returns only when Kodi cuts
+  the script off at 5 s.
+- **The websocket stops by waking its read loop, never by closing the socket from the
+  service thread** (`WSClient.stop`, `ws._wake`). A descriptor closed while `run_forever`
+  waits in its select wakes nothing, and the loop sat out the select's 10 s timeout on about
+  one stop in five. A close frame and a `shutdown(SHUT_RDWR)` leave the descriptor readable;
+  the loop wakes, finds `keep_running` off and tears the connection down itself.
 - A sync thread that will not stop is a thread inside the HTTP retry ladder
   (`docs/library-thread-stop.md`); the two rules that follow are easy to undo.
 - **Never call `xbmc.Player.stop()`** — use `core/kodirpc.py::stop_player`. Kodi's binding sends

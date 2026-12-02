@@ -1,6 +1,9 @@
 """Test doubles for the Kodi API surfaces kofin touches."""
 
+import threading
 from datetime import datetime
+
+from kofin.service.ports import DialogRefused
 
 
 class FakeAddon:
@@ -263,3 +266,17 @@ def player_ops_rpc(get_player):
         return json.dumps({"result": {}})
 
     return rpc
+
+
+class InstantEvent(threading.Event):
+    """An Event whose waits return at once, as Kodistubs' xbmc.sleep did:
+    SyncPlay's waits between player reads (``SyncPlayManager.halted``) cost
+    a test nothing, and halt() still ends them."""
+
+    def wait(self, timeout=None):
+        return self.is_set()
+
+
+def refused_modal(kind):
+    """Service.modal once the service is stopping: the dialog never opens."""
+    raise DialogRefused(kind)

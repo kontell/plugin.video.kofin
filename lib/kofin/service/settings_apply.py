@@ -24,7 +24,7 @@ import xbmcgui
 
 from kofin.core import settings, state
 from kofin.core.log import Logger
-from kofin.service.ports import LibraryPort, ServiceHooks, spawn_once
+from kofin.service.ports import DialogRefused, LibraryPort, ServiceHooks, spawn_once
 
 LOG = Logger(__name__)
 
@@ -393,14 +393,18 @@ class SettingsApplier:
                 view = db.get_view(entry.replace("Mixed:", ""))
                 names.append(view.name if view else entry)
 
-        with self.service.modal("yesnodialog"):
-            confirmed = xbmcgui.Dialog().yesno(
-                settings.localized(30264),
-                settings.localized(30265) % ", ".join(names),
-            )
+        try:
+            with self.service.modal("yesnodialog"):
+                confirmed = xbmcgui.Dialog().yesno(
+                    settings.localized(30264),
+                    settings.localized(30265) % ", ".join(names),
+                )
+        except DialogRefused:
+            confirmed = False
         if self.service._stopping.is_set():
-            # Kodi closed the dialog for a service that has stopped: not an
-            # answer, and nothing starts work for a generation that is gone.
+            # Kodi closed the dialog for a service that has stopped, or modal()
+            # refused it: not an answer, and nothing starts work for a
+            # generation that is gone.
             LOG.debug("library removal confirmation dropped: the service stopped")
             return []
         if confirmed:

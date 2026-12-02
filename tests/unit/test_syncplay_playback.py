@@ -11,7 +11,7 @@ import kofin.syncplay.playback as playback_module
 from kofin.syncplay import providers as providers_module
 from kofin.syncplay import utils
 from kofin.syncplay.playback import PlaybackController
-from tests.unit.fakes import FakeAddon, FakeWindow, player_ops_rpc
+from tests.unit.fakes import FakeAddon, FakeWindow, InstantEvent, player_ops_rpc
 
 
 class FakePlayer:
@@ -111,6 +111,46 @@ class FakePlayer:
         self.actions.append(("play", item, startpos))
 
 
+class TestHalt:
+    """SyncPlay's waits between player reads end when it halts, where an
+    xbmc.sleep slept on through the service's stop."""
+
+    def test_a_halt_ends_the_wait_for_a_seek_to_land(self):
+        controller, manager, player = make_controller(position=10.0)
+        manager.halted = threading.Event()
+        player.clock_advances = False
+        player.seekTime = lambda seconds: None  # the seek never lands
+        settle = threading.Thread(target=controller._seek_and_settle, args=(600_000.0,))
+        settle.start()
+
+        manager.halted.set()
+        settle.join(1)
+
+        assert not settle.is_alive()
+
+    def test_a_halt_ends_the_music_unpause_without_a_warning(self, monkeypatch):
+        controller, manager, player = make_controller(paused=True)
+        player.audio = True
+        player.clock_advances = False
+        manager.halted = threading.Event()
+        warned = []
+        monkeypatch.setattr(
+            playback_module.LOG, "warning", lambda *a, **k: warned.append(a)
+        )
+        result = []
+        resume = threading.Thread(
+            target=lambda: result.append(controller._resume_with_retries())
+        )
+        resume.start()
+
+        manager.halted.set()
+        resume.join(1)
+
+        assert not resume.is_alive()
+        assert result == [False]
+        assert warned == []
+
+
 class FakeProviders:
     def __init__(self):
         self.delegated = set()
@@ -136,6 +176,10 @@ class FakeManager:
         self.posted = []
         self.current_provider = "jellyfin"
         self.providers = FakeProviders()
+        self.halted = InstantEvent()
+
+    def later(self, seconds, func, *args):
+        return utils.later(seconds, func, *args)
 
     def in_group(self):
         return True

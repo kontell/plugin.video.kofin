@@ -12,6 +12,7 @@ import hashlib
 import re
 import socket
 import threading
+import time
 
 import pytest
 
@@ -102,7 +103,7 @@ def test_deliberate_stop_is_not_a_drop(client):
     ws, events = client
 
     ws._handle_open(None)
-    ws._stop = True
+    ws._stopping = True
     ws._handle_close(None, 1000, "bye")
 
     assert events["disconnected"] == 0
@@ -173,15 +174,18 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
 
     alive = weakref.WeakSet()
     during_the_socket = []
+    made = []
     waits = []
 
     class Monitor:
         def __init__(self):
             alive.add(self)
+            made.append(id(self))
 
         def waitForAbort(self, seconds):
             waits.append(seconds)
-            return len(waits) >= 2
+            time.sleep(seconds)
+            return len(made) >= 2
 
     class FakeApp:
         def __init__(self, *args, **kwargs):
@@ -196,6 +200,7 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
     monkeypatch.setattr(ws_module, "NoRedirectApp", FakeApp)
     monkeypatch.setattr(ws_module.websocket, "setdefaulttimeout", lambda seconds: None)
     monkeypatch.setattr(ws_module.xbmc, "Monitor", Monitor)
+    monkeypatch.setattr(ws_module, "RECONNECT_SECONDS", 0.05)
 
     client = WSClient(
         "http://s:8096",
@@ -205,8 +210,58 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
     )
     client.run()
 
-    assert waits == [ws_module.RECONNECT_SECONDS] * 2
+    assert len(made) == 2  # one for each wait
     assert during_the_socket == [0, 0]
+    assert all(0 < seconds <= ws_module.STOP_POLL_SECONDS for seconds in waits)
+
+
+def test_stop_ends_the_wait_between_attempts(monkeypatch):
+    """Nothing but Kodi's abort ends a waitForAbort early, so the wait goes in
+    slices and stop() ends it within one, not after the wait's 10 s or the
+    5 minutes after a refused session."""
+    from kofin.core import ws as ws_module
+
+    slices = []
+    waiting = threading.Event()
+
+    class Monitor:
+        def waitForAbort(self, seconds):
+            slices.append(seconds)
+            waiting.set()
+            time.sleep(min(seconds, 2.0))
+            return False
+
+    class FailedAttempt:
+        def __init__(self, *args, **kwargs):
+            self.sock = None
+
+        def run_forever(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ws_module, "NoRedirectApp", FailedAttempt)
+    monkeypatch.setattr(ws_module.websocket, "setdefaulttimeout", lambda seconds: None)
+    monkeypatch.setattr(ws_module.xbmc, "Monitor", Monitor)
+
+    client = WSClient(
+        "http://s:8096",
+        "auth",
+        on_event=lambda message_type, data: None,
+        on_connected=lambda: None,
+    )
+    client.rejected = True
+    client.start()
+    assert waiting.wait(5)
+
+    began = time.monotonic()
+    client.stop()
+    took = time.monotonic() - began
+
+    assert not client.is_alive()
+    assert took < 1.0
+    assert all(0 < seconds <= ws_module.STOP_POLL_SECONDS for seconds in slices)
 
 
 class _OneUpgrade:
@@ -384,7 +439,7 @@ def test_a_stopped_client_dispatches_nothing():
     events = []
     client = _liveness_client(events)
 
-    client._stop = True
+    client._stopping = True
     client._handle_message(
         None, '{"MessageType": "LibraryChanged", "Data": {"ItemsAdded": ["x"]}}'
     )
@@ -404,7 +459,7 @@ def test_a_connect_landing_after_stop_spawns_nothing():
         on_connected=lambda: connected.append(1),
     )
 
-    client._stop = True
+    client._stopping = True
     client._handle_open(None)
 
     assert connected == []
@@ -413,35 +468,44 @@ def test_a_connect_landing_after_stop_spawns_nothing():
 
 
 class _EscalationHarness:
-    """A stop() harness whose thread only dies once the descriptor is severed
-    (or immediately, when ``dies_on_close``): is_alive/join are replaced so
-    no real thread is needed."""
+    """stop()'s decisions against stand-ins for the app, its socket and the
+    thread: no real thread is needed."""
 
-    def __init__(self, dies_on_close: bool):
+    def __init__(self, dies_on_wake: bool):
         self.trace = []
         harness = self
 
+        class Raw:
+            def shutdown(self, how):
+                harness.trace.append("raw shutdown")
+
         class Sock:
+            sock = Raw()
+
+            def send_close(self):
+                harness.trace.append("close frame")
+
             def shutdown(self):
                 harness.trace.append("shutdown")
 
         class App:
+            keep_running = True
             sock = Sock()
 
             def close(self):
-                harness.trace.append("close")
-                if not dies_on_close:
-                    raise RuntimeError("close handshake died")
+                harness.trace.append("app.close")
 
+        self.app = App()
         self.client = _liveness_client()
-        self.client._app = App()
+        self.client._app = self.app
         self._alive = True
 
         def is_alive():
             return self._alive
 
         def join(timeout=None):
-            if dies_on_close and "close" in self.trace:
+            harness.trace.append("join")
+            if dies_on_wake and "raw shutdown" in self.trace:
                 self._alive = False
             if "shutdown" in self.trace:
                 self._alive = False
@@ -450,29 +514,122 @@ class _EscalationHarness:
         self.client.join = join  # type: ignore[method-assign]
 
 
-def test_stop_severs_the_socket_when_the_graceful_close_fails():
-    """A close handshake that raises leaves the descriptor open, and a thread
-    still in recv() then outlives every deadline and blocks Kodi's script
-    finalisation ("waiting on thread"). stop() must escalate to a raw-socket
-    shutdown()."""
-    harness = _EscalationHarness(dies_on_close=False)
+def test_stop_wakes_the_read_loop_then_closes_the_socket():
+    """A descriptor closed from this thread while run_forever waits in its
+    select wakes nothing, and the loop waits out the select's timeout. stop()
+    sends the close frame and shuts the socket down under the loop, and closes
+    the socket once the loop has ended: the loop's teardown closes nothing
+    once the close frame has gone."""
+    harness = _EscalationHarness(dies_on_wake=True)
 
     harness.client.stop()
 
-    assert harness.trace == ["close", "shutdown"]
+    assert harness.trace == ["close frame", "raw shutdown", "join", "shutdown"]
+    assert harness.app.keep_running is False
     assert not harness.client.is_alive()
 
 
-def test_stop_prefers_the_graceful_close():
-    """When the graceful close unblocks the thread, no escalation happens —
-    the close handshake is the polite exit and the server sees a clean
-    disconnect."""
-    harness = _EscalationHarness(dies_on_close=True)
+def test_stop_severs_the_socket_when_the_wake_does_not_end_the_thread():
+    """A thread still in recv() outlives every deadline and blocks Kodi's
+    script finalisation ("waiting on thread"), so stop() escalates to a
+    raw-socket shutdown()."""
+    harness = _EscalationHarness(dies_on_wake=False)
 
     harness.client.stop()
 
-    assert harness.trace == ["close"]
+    assert harness.trace == [
+        "close frame",
+        "raw shutdown",
+        "join",
+        "shutdown",
+        "join",
+    ]
     assert not harness.client.is_alive()
+
+
+class _SilentPeer:
+    """A loopback server that completes one websocket handshake and then
+    says nothing more, not even the reply to a close frame."""
+
+    GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self):
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener.settimeout(10)
+        self.url = "http://127.0.0.1:%d" % self._listener.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._thread.join(timeout=10)
+        self._listener.close()
+
+    def _serve(self):
+        conn, _ = self._listener.accept()
+        with conn:
+            conn.settimeout(10)
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += conn.recv(4096)
+            key = re.search(rb"Sec-WebSocket-Key: *(\S+)", request, re.I).group(1)
+            accept = base64.b64encode(hashlib.sha1(key + self.GUID).digest())
+            conn.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+            )
+            while conn.recv(4096):
+                pass
+
+
+def test_stop_ends_the_thread_without_waiting_on_the_server(monkeypatch):
+    """The close handshake waits up to three seconds for the server's reply;
+    the wake waits on nothing the server does."""
+    import time as time_module
+
+    from kofin.core import ws as ws_module
+
+    class StopMonitor:
+        def waitForAbort(self, seconds):
+            return True
+
+    class NoKeepAlive:
+        def __init__(self, app, client):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(ws_module.xbmc, "Monitor", StopMonitor)
+    monkeypatch.setattr(ws_module, "_KeepAlive", NoKeepAlive)
+    previous = ws_module.websocket.getdefaulttimeout()
+    connected = threading.Event()
+    try:
+        with _SilentPeer() as peer:
+            client = WSClient(
+                peer.url,
+                "auth",
+                on_event=lambda message_type, data: None,
+                on_connected=connected.set,
+            )
+            client.start()
+            assert connected.wait(10)
+
+            raw = client._app.sock.sock
+            began = time_module.monotonic()
+            client.stop()
+            took = time_module.monotonic() - began
+
+            assert not client.is_alive()
+            assert took < 1.5
+            assert raw.fileno() == -1  # closed, not left to the garbage collector
+    finally:
+        ws_module.websocket.setdefaulttimeout(previous)
 
 
 def test_every_inbound_frame_feeds_liveness_even_when_ignored():
@@ -518,6 +675,7 @@ def test_each_attempt_builds_a_fresh_app(monkeypatch):
 
     monkeypatch.setattr(ws_mod, "NoRedirectApp", FakeApp)
     monkeypatch.setattr("xbmc.Monitor.waitForAbort", lambda self, seconds=0: False)
+    monkeypatch.setattr(ws_mod, "RECONNECT_SECONDS", 0.01)
 
     client = WSClient(
         "http://server:8096",
@@ -530,7 +688,7 @@ def test_each_attempt_builds_a_fresh_app(monkeypatch):
     def build_then_stop():
         app = real_build()
         if len(built) >= 2:
-            client._stop = True  # two attempts is enough to prove the point
+            client._stopping = True  # two attempts is enough to prove the point
         return app
 
     client._build_app = build_then_stop
@@ -579,6 +737,6 @@ def test_a_handshake_that_succeeds_clears_the_rejection(monkeypatch):
         on_connected=lambda: None,
     )
     ws.rejected = True
-    ws._stop = True  # the open returns before the keepalive machinery
+    ws._stopping = True  # the open returns before the keepalive machinery
     ws._handle_open(None)
     assert ws.rejected is False

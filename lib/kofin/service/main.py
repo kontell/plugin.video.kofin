@@ -36,6 +36,7 @@ from kofin.service.player import Player
 from kofin.service.remote import RemoteHandler
 from kofin.service.settings_apply import SettingsApplier
 from kofin.service.ports import (
+    DialogRefused,
     DownloadsPort,
     LibraryPort,
     SyncPlayPort,
@@ -94,6 +95,11 @@ SESSION_SETTLE_SECONDS = 2.0
 # QUEUE_FILL_TIMEOUT.
 QUEUE_START_DELAY = 0.3
 QUEUE_FILL_TIMEOUT = 10.0
+
+# How long after the teardown first closes the dialogs it opened it closes any
+# still open once more (Service._close_dialogs_again). A dialog modal() admitted
+# just before the first close sends its open to Kodi within moments.
+DIALOG_RECLOSE_SECONDS = 0.25
 
 CAPABILITIES: dict[str, Any] = {
     "PlayableMediaTypes": "Audio,Video",
@@ -200,6 +206,8 @@ class Service(xbmc.Monitor):
         # waits on an answer for a generation that has gone.
         self._dialogs: dict[str, int] = {}
         self._dialogs_lock = threading.Lock()
+        # Notified as each of them returns.
+        self._dialog_returned = threading.Condition(self._dialogs_lock)
         # Whether this generation has announced a refused session.
         self._session_rejected = False
         self._backdrop: Optional[threading.Thread] = None
@@ -688,7 +696,10 @@ class Service(xbmc.Monitor):
             from kofin.syncplay.providers import jellyfin_registry
 
             manager = SyncPlayManager(
-                self.api, self.player, providers=jellyfin_registry(self.api)
+                self.api,
+                self.player,
+                providers=jellyfin_registry(self.api),
+                modal=self.modal,
             )
             self.syncplay = manager
             handed = state.syncplay_group()
@@ -1364,10 +1375,17 @@ class Service(xbmc.Monitor):
 
     @contextmanager
     def modal(self, kind: str) -> Iterator[None]:
-        """A dialog of ours is open while the block runs. The caller reads
-        ``_stopping`` after the dialog returns: an answer that arrived once
-        the service stopped is Kodi closing the dialog, not the viewer."""
+        """A dialog of ours is open while the block runs.
+
+        Once the service is stopping the block does not run: DialogRefused is
+        raised instead. ``_close_dialogs`` takes its list under the same lock
+        once ``_stopping`` is set, so a dialog is either on that list or never
+        opens. The caller reads ``_stopping`` after the dialog returns: an
+        answer that arrived once the service stopped is Kodi closing the
+        dialog, not the viewer."""
         with self._dialogs_lock:
+            if self._stopping.is_set():
+                raise DialogRefused(kind)
             self._dialogs[kind] = self._dialogs.get(kind, 0) + 1
         try:
             yield
@@ -1378,19 +1396,48 @@ class Service(xbmc.Monitor):
                     self._dialogs[kind] = left
                 else:
                     self._dialogs.pop(kind, None)
+                self._dialog_returned.notify_all()
 
     def _close_dialogs(self) -> None:
+        """Ask Kodi to close every dialog of ours that is open.
+
+        Kodi's app thread runs the close. While Kodi stops the script (a
+        disable, an update, a quit) that thread waits on the stop, so a dialog
+        open then returns only when Kodi cuts the script off; in a restart of
+        the service's own the close ends it at once.
+        """
         with self._dialogs_lock:
             kinds = list(self._dialogs)
         for kind in kinds:
             LOG.debug("closing the open %s at shutdown", kind)
             xbmc.executebuiltin("Dialog.Close(%s,true)" % kind)
 
+    def _close_dialogs_again(self, closed_at: float) -> None:
+        """Close once more what is still open DIALOG_RECLOSE_SECONDS after the
+        first close, waiting until then only while a dialog of ours is open.
+
+        Kodi's app thread runs closes and dialog opens in the order they reach
+        it. A dialog modal() admitted just before the first close can send its
+        open after that close, and Kodi then finds nothing to close and opens
+        the dialog. Sent again after the open, the close reaches it.
+        """
+        with self._dialog_returned:
+            self._dialog_returned.wait_for(
+                lambda: not self._dialogs,
+                max(0.0, closed_at + DIALOG_RECLOSE_SECONDS - time.monotonic()),
+            )
+        self._close_dialogs()
+
     def _shutdown(self) -> None:
         # The Event is what this generation's HTTP transports check between
-        # retries, and what every start method and dialog worker reads: no
-        # work starts once it is set.
+        # retries, and what every start method, dialog worker and modal()
+        # reads: no work starts and no dialog opens once it is set.
         self._stopping.set()
+        # Halted before its dialogs close, SyncPlay reads what they answer as
+        # the close (SyncPlayManager.halt).
+        if self.syncplay is not None:
+            self.syncplay.halt()
+        closed_at = time.monotonic()
         self._close_dialogs()
         self._stop_syncplay()
         # The websocket goes down before the library, not after: every event
@@ -1407,6 +1454,7 @@ class Service(xbmc.Monitor):
             self.library = None
         self.player.stop_threads()
         self.kodi_userdata.stop()
+        self._close_dialogs_again(closed_at)
         self._join_workers()
         self.http.close()
         # Last, once nothing of ours is still running. Re-asked rather than

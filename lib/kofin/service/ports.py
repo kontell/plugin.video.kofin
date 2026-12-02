@@ -94,6 +94,8 @@ class SyncPlayPort(Protocol):
 
     def stop(self, leave: bool = ...) -> None: ...
 
+    def halt(self) -> None: ...
+
     def adopt_group(self, group_id: str) -> None: ...
 
     def on_notification(self, method: str, data: Any) -> None: ...
@@ -149,6 +151,12 @@ def forward(manager: Optional[object], name: str, *args: Any) -> None:
         getattr(manager, name)(*args)
     except Exception:
         LOG.exception("SyncPlay %s hook failed", name)
+
+
+class DialogRefused(Exception):
+    """What Service.modal raises in place of a dialog asked for once the
+    service is stopping: the dialog does not open, and its caller ends as it
+    would on a dialog the teardown closed."""
 
 
 def no_modal(kind: str) -> AbstractContextManager[None]:
