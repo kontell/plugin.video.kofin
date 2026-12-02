@@ -21,6 +21,7 @@ def test_package_excludes_repo_docs():
     assert "README.md" not in names
     assert "CONTRIBUTING.md" not in names
     assert "CLAUDE.md" not in names
+    assert "changelog.txt" not in names
     assert "addon.xml" in names
     script = open(
         os.path.join(REPO_ROOT, "tools", "dev-install.sh"), encoding="utf-8"
