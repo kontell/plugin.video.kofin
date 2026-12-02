@@ -449,6 +449,7 @@ class _EscalationHarness:
             return self._alive
 
         def join(timeout=None):
+            harness.trace.append("join")
             if dies_on_wake and "raw shutdown" in self.trace:
                 self._alive = False
             if "shutdown" in self.trace:
@@ -458,16 +459,17 @@ class _EscalationHarness:
         self.client.join = join  # type: ignore[method-assign]
 
 
-def test_stop_wakes_the_read_loop_and_leaves_it_the_close():
+def test_stop_wakes_the_read_loop_then_closes_the_socket():
     """A descriptor closed from this thread while run_forever waits in its
     select wakes nothing, and the loop waits out the select's timeout. stop()
-    sends the close frame and shuts the socket down under the loop, which
-    then closes it."""
+    sends the close frame and shuts the socket down under the loop, and closes
+    the socket once the loop has ended: the loop's teardown closes nothing
+    once the close frame has gone."""
     harness = _EscalationHarness(dies_on_wake=True)
 
     harness.client.stop()
 
-    assert harness.trace == ["close frame", "raw shutdown"]
+    assert harness.trace == ["close frame", "raw shutdown", "join", "shutdown"]
     assert harness.app.keep_running is False
     assert not harness.client.is_alive()
 
@@ -480,7 +482,13 @@ def test_stop_severs_the_socket_when_the_wake_does_not_end_the_thread():
 
     harness.client.stop()
 
-    assert harness.trace == ["close frame", "raw shutdown", "shutdown"]
+    assert harness.trace == [
+        "close frame",
+        "raw shutdown",
+        "join",
+        "shutdown",
+        "join",
+    ]
     assert not harness.client.is_alive()
 
 
@@ -557,12 +565,14 @@ def test_stop_ends_the_thread_without_waiting_on_the_server(monkeypatch):
             client.start()
             assert connected.wait(10)
 
+            raw = client._app.sock.sock
             began = time_module.monotonic()
             client.stop()
             took = time_module.monotonic() - began
 
             assert not client.is_alive()
             assert took < 1.5
+            assert raw.fileno() == -1  # closed, not left to the garbage collector
     finally:
         ws_module.websocket.setdefaulttimeout(previous)
 

@@ -193,25 +193,26 @@ class WSClient(threading.Thread):
             self._keepalive = None
         app = self._app
         # The socket is taken before the wake: the read loop's teardown drops
-        # the app's reference, and the escalation below needs one to sever.
+        # the app's reference, and the close below needs one.
         sock = getattr(app, "sock", None)
         if app is not None:
             app.keep_running = False
             _wake(sock)
-        if not self.is_alive():
-            return
-        self.join(timeout=5)
-        if not self.is_alive():
-            return
-        # The wake did not end the receive loop, and Kodi will not finalise a
-        # script while a thread it started is alive ("waiting on thread").
-        # WebSocket.shutdown() closes the raw socket with no handshake, which
-        # fails a pending recv immediately.
+        if self.is_alive():
+            self.join(timeout=5)
+        # WebSocket.shutdown() closes the raw socket with no handshake. After a
+        # wake it is the descriptor's only close: the loop's teardown calls
+        # WebSocket.close(), which does nothing once the close frame has gone.
+        # A recv the wake did not end fails on it at once, and Kodi will not
+        # finalise a script while a thread it started is alive ("waiting on
+        # thread").
         try:
             if sock is not None:
                 sock.shutdown()
         except Exception as error:  # pragma: no cover - defensive
             LOG.debug("websocket shutdown failed: %s", error)
+        if not self.is_alive():
+            return
         self.join(timeout=5)
         if self.is_alive():  # pragma: no cover - watchdog logging only
             LOG.warning("websocket thread did not stop within deadline")
@@ -334,13 +335,14 @@ class WSClient(threading.Thread):
 
 def _wake(sock: Any) -> None:
     """End run_forever's read loop from another thread: a close frame, then a
-    shutdown of the socket under the loop, which closes the socket itself.
+    shutdown of the socket under the loop. The descriptor stays open, for the
+    caller to close once the loop has ended.
 
     WebSocketApp.close() closes the descriptor from this thread instead, and
     one closed while the loop waits in its select wakes nothing, so the loop
     waits out the select's timeout (websocket-client 1.6.4, Dispatcher.read).
     A shutdown leaves the descriptor open and readable: the loop wakes, finds
-    keep_running off, and tears the connection down.
+    keep_running off, and ends.
     """
     if sock is None:
         return
