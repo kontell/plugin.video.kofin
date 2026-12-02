@@ -993,6 +993,23 @@ def test_media_rows_keep_their_own_backdrop(recording_art, directory):
     assert li.getArt("fanart").endswith("/Items/m1/Images/Backdrop/0?tag=b1")
 
 
+def test_a_structural_row_is_built_offscreen(monkeypatch):
+    """Kodi takes its GUI lock for every setter on a ListItem made without
+    offscreen, so each one waits for the frame being drawn."""
+    import xbmcgui
+
+    made = []
+
+    class RecordingListItem(xbmcgui.ListItem):
+        def __init__(self, label="", label2="", path="", offscreen=False):
+            made.append(offscreen)
+            super().__init__(label, label2, path, offscreen)
+
+    monkeypatch.setattr(browse.xbmcgui, "ListItem", RecordingListItem)
+    browse.structural_row("Movies", "movies", {"mode": "browse"})
+    assert made == [True]
+
+
 def test_structural_rows_in_a_listing_still_take_the_backdrop(recording_art, directory):
     """The other half of the rule: a genre stands for a query, has no artwork
     of its own, and would otherwise leave the background empty."""
