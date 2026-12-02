@@ -2162,7 +2162,66 @@ def test_the_teardown_refuses_dialogs_before_it_lists_the_open_ones(monkeypatch)
 
     service._shutdown()
 
-    assert refusing == [True]
+    assert refusing and all(refusing)
+
+
+def test_a_dialog_still_open_is_closed_again(monkeypatch):
+    """A dialog admitted just before the teardown's close can open after it,
+    where the close finds nothing: the close goes once more."""
+    from kofin.service import main as main_module
+
+    monkeypatch.setattr(main_module, "DIALOG_RECLOSE_SECONDS", 0.05)
+    service = Service()
+    builtins = []
+    monkeypatch.setattr("xbmc.executebuiltin", lambda command: builtins.append(command))
+
+    with service.modal("selectdialog"):
+        closed_at = time.monotonic()
+        service._close_dialogs()
+        service._close_dialogs_again(closed_at)
+
+    assert builtins == ["Dialog.Close(selectdialog,true)"] * 2
+
+
+def test_the_second_close_waits_only_while_a_dialog_is_open(monkeypatch):
+    """The wait ends as the last dialog returns, and nothing is closed twice."""
+    from kofin.service import main as main_module
+
+    monkeypatch.setattr(main_module, "DIALOG_RECLOSE_SECONDS", 5.0)
+    service = Service()
+    builtins = []
+    monkeypatch.setattr("xbmc.executebuiltin", lambda command: builtins.append(command))
+    opened = threading.Event()
+
+    def dialog():
+        with service.modal("selectdialog"):
+            opened.set()
+            time.sleep(0.1)
+
+    worker = threading.Thread(target=dialog)
+    worker.start()
+    assert opened.wait(5)
+    closed_at = time.monotonic()
+    service._close_dialogs()
+    service._close_dialogs_again(closed_at)
+    took = time.monotonic() - closed_at
+    worker.join(5)
+
+    assert builtins == ["Dialog.Close(selectdialog,true)"]
+    assert took < 2.0
+
+
+def test_the_teardown_closes_again_before_it_joins_the_dialog_workers(monkeypatch):
+    service = Service()
+    order = []
+    monkeypatch.setattr(
+        service, "_close_dialogs_again", lambda closed_at: order.append("again")
+    )
+    monkeypatch.setattr(service, "_join_workers", lambda: order.append("join"))
+
+    service._shutdown()
+
+    assert order == ["again", "join"]
 
 
 def test_nothing_starts_once_the_service_is_stopping(monkeypatch):
