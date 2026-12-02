@@ -266,7 +266,13 @@ def test_what_only_a_pass_moves_waits_with_it(waiting, only_the_pass_moves):
             104.0,
         ),
         (lambda w: w._held_userdata.update(a=({}, 80.0)), 80.0),
-        (lambda w: setattr(w, "_full_due", True), None),
+        (
+            lambda w: (
+                setattr(w, "_full_due", True),
+                setattr(w, "_catchup_due", 104.0),
+            ),
+            104.0,
+        ),
         (lambda w: setattr(w, "_playlists_due", True), None),
         (lambda w: w.store.local("a", {"playcount": 1}), None),
     ],

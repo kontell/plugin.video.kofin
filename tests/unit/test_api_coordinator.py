@@ -837,6 +837,57 @@ def test_a_rebuilt_library_is_listed_once_its_rows_leave_though_the_pass_failed(
     assert not w._rebuilding and not w._full_due
 
 
+def _owed(w, tried, away):
+    """A listing asked for that fails for as long as ``away`` says."""
+    from kofin.sync.backends.api import library
+
+    def full_sync(*args):
+        tried.append(library.time.monotonic())
+        if away():
+            raise RuntimeError("away")
+
+    w._full_due, w._catchup_due = True, 0.0
+    w.full_sync = full_sync
+
+
+def test_a_listing_that_failed_waits_idle_for_its_retry(store, monkeypatch):
+    """It is owed for as long as the server is away, and refresh tries it
+    when the catch-up is due and no sooner."""
+    tried: list = []
+    w, ran = _loop(
+        store,
+        monkeypatch,
+        ticks=60,
+        prepare=lambda w: _owed(w, tried, lambda: True),
+    )
+    assert tried == [1000.0, 1030.0]
+    # Each failure waits five seconds and a tick follows it; the ticks after
+    # that run nothing.
+    assert ran == [0, 1, 50, 51]
+    assert w._full_due
+
+
+def test_a_listing_that_is_owed_comes_as_soon_as_the_server_is_back(store, monkeypatch):
+    tried: list = []
+    back: list = []
+
+    def on_tick(tick, w):
+        if tick == 10:
+            back.append(tick)
+            w.enqueue_command("Reconnected")
+
+    w, ran = _loop(
+        store,
+        monkeypatch,
+        ticks=30,
+        prepare=lambda w: _owed(w, tried, lambda: not back),
+        on_tick=on_tick,
+    )
+    assert tried == [1000.0, 1010.0]
+    assert ran == [0, 1, 10]
+    assert not w._full_due
+
+
 def test_a_settled_worker_catches_up_when_the_catch_up_is_due(store, monkeypatch):
     from kofin.sync.backends.api.library import CATCHUP_INTERVAL
 

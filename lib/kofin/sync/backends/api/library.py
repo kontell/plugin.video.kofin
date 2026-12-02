@@ -673,15 +673,7 @@ class Library(threading.Thread):
         library being rebuilt, and what is done with nothing pending.
         """
         waiting = self._waiting_out_failure()
-        # refresh has run this tick, so a library still being rebuilt has rows
-        # in Kodi, and nothing is listed until they have left.
-        listing = not self._rebuilding
-        if (
-            self._playlists_due
-            or self._bar().attended
-            or self.store.local_pending()
-            or (self._full_due and listing)
-        ):
+        if self._playlists_due or self._bar().attended or self.store.local_pending():
             return None
         if not waiting and (
             self._repair
@@ -690,7 +682,10 @@ class Library(threading.Thread):
             or self.store.has_pending()
         ):
             return None
-        due = [self._catchup_due] if listing else []
+        # refresh lists nothing before the catch-up is due, whoever asked for
+        # the listing. It has run this tick, so a library still being rebuilt
+        # has rows in Kodi, and nothing is listed until they have left.
+        due = [] if self._rebuilding else [self._catchup_due]
         if waiting:
             due.append(self._retry_at)
         else:
