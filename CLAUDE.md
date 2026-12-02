@@ -1142,13 +1142,16 @@ What remains is kofin's own:
   the loop wakes, finds `keep_running` off and tears the connection down itself.
 - A sync thread that will not stop is a thread inside the HTTP retry ladder
   (`docs/library-thread-stop.md`); the two rules that follow are easy to undo.
-- **Never call `xbmc.Player.stop()`** — use `core/kodirpc.py::stop_player`. Kodi's binding sends
-  `TMSG_MEDIA_STOP` without a `DelayedCallGuard`, so it blocks on the app thread *holding the GIL*,
-  and the app thread's stop path waits on MyVideos writes that a GIL-starved kofin thread may be
-  holding. That is a deadlock with no recovery but a force-stop (issue #155, measured on Omega and
-  Piers). `pause()` has the same missing guard but does not tear the player down, so it does not
-  reach the wait — it is a stall risk, not a deadlock, and is deliberately left alone inside
-  SyncPlay.
+- **Never call `xbmc.Player.stop()` or `pause()`** — use `core/kodirpc.py`'s `stop_player`,
+  `pause_player`, `resume_player` and `toggle_player`. Kodi's bindings send `TMSG_MEDIA_STOP` and
+  `TMSG_MEDIA_PAUSE` without a `DelayedCallGuard`, so they block on the app thread *holding the
+  GIL*. The app thread's stop path waits on MyVideos writes that a GIL-starved kofin thread may be
+  holding (issue #155, measured on Omega and Piers). And while Kodi stops a script off the app
+  thread (any add-on disabled or updated), the stopping thread holds the script manager's lock
+  until that script has ended, which takes the GIL, and the app thread waits for that lock, so a
+  `pause()` sent then never returns.
+  Both are deadlocks with no recovery but a force-stop; `tests/unit/test_player_bindings.py`
+  refuses either call.
 - **"Recently added albums" asks `/Items/Latest`, never albums sorted by `DateCreated`** — an
   album's DateCreated is when the scanner last created its row, and a rescan re-creates rows in
   folder order (`docs/dynamic-libraries-plan.md` §3).

@@ -248,6 +248,53 @@ def test_pause_and_resume_ask_each_active_player_for_a_state(monkeypatch):
     assert asks == [{"playerid": 0, "play": False}, {"playerid": 0, "play": True}]
 
 
+def test_toggle_asks_kodi_to_toggle_and_a_slideshow_is_left_alone(monkeypatch):
+    """Music under a slideshow: the music is paused, the pictures go on."""
+    sent = []
+
+    def answer(query):
+        payload = json.loads(query)
+        sent.append(payload)
+        if payload["method"] == "Player.GetActivePlayers":
+            return json.dumps(
+                {
+                    "result": [
+                        {"playerid": 0, "type": "audio"},
+                        {"playerid": 2, "type": "picture"},
+                    ]
+                }
+            )
+        return json.dumps({"result": {"speed": 0}})
+
+    monkeypatch.setattr("xbmc.executeJSONRPC", answer)
+
+    assert kodirpc.pause_player() is True
+    assert kodirpc.toggle_player() is True
+    asks = [q["params"] for q in sent if q["method"] == "Player.PlayPause"]
+    assert asks == [
+        {"playerid": 0, "play": False},
+        {"playerid": 0, "play": "toggle"},
+    ]
+
+
+def test_pausing_never_calls_the_gil_holding_binding(monkeypatch):
+    """``xbmc.Player.pause()`` waits for Kodi's app thread holding the GIL,
+    which deadlocks while Kodi stops a script off that thread."""
+
+    def explode(*args, **kwargs):  # pragma: no cover - must not be reached
+        raise AssertionError("xbmc.Player.pause() holds the GIL; use JSON-RPC")
+
+    monkeypatch.setattr("xbmc.Player.pause", explode)
+    monkeypatch.setattr(
+        "xbmc.executeJSONRPC",
+        lambda query: json.dumps({"result": [{"playerid": 1, "type": "video"}]}),
+    )
+
+    assert kodirpc.pause_player() is True
+    assert kodirpc.resume_player() is True
+    assert kodirpc.toggle_player() is True
+
+
 # --- clearing the bookmark Kodi keeps for a plugin path ----------------------
 
 

@@ -469,7 +469,7 @@ class PlaybackController:
                 pos is None or self._is_paused() or frozen_reads >= 2
             ):
                 LOG.debug("[ syncplay/unpause ] nudging the player")
-                self.player.pause()
+                kodirpc.toggle_player()
                 nudges += 1
                 last_nudge = now
                 frozen_reads = 0
@@ -529,7 +529,7 @@ class PlaybackController:
 
         with self._player_lock, self.manager.programmatic():
             if not self._is_paused():
-                self.player.pause()
+                kodirpc.pause_player()
 
             # Land everyone on the same frame when we drifted visibly. Video
             # only: a paused PAPlayer is never seeked.
@@ -548,7 +548,7 @@ class PlaybackController:
             # the same position land it.
             with self._player_lock, self.manager.programmatic():
                 if not self._is_paused():
-                    self.player.pause()
+                    kodirpc.pause_player()
 
             self.manager.post_report(
                 "syncplay_ready", position_s=utils.ticks_to_seconds(ticks)
@@ -576,7 +576,7 @@ class PlaybackController:
 
         with self._player_lock, self.manager.programmatic():
             if not self._is_paused():
-                self.player.pause()
+                kodirpc.pause_player()
 
             self._seek_and_settle(utils.ticks_to_ms(ticks))
 
@@ -680,12 +680,12 @@ class PlaybackController:
         # be able to pause in.
         if self._player_active() and not self._is_paused():
             with self.manager.programmatic():
-                self.player.pause()
+                kodirpc.pause_player()
 
     def ensure_playing(self) -> None:
         if self._player_active() and self._is_paused():
             with self.manager.programmatic():
-                self.player.pause()  # toggles back to playing
+                kodirpc.resume_player()
 
     def stop_media(self) -> None:
         if self._has_media():
@@ -1043,7 +1043,7 @@ class PlaybackController:
             while True:
                 if not self._is_paused():
                     LOG.debug("[ syncplay/seek ] re-pausing after the seek")
-                    self.player.pause()
+                    kodirpc.pause_player()
                     break
 
                 if utils.local_ms() >= watch_until:

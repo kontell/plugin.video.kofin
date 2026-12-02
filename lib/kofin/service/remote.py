@@ -178,7 +178,7 @@ class RemoteHandler:
         elif command == "Unpause":
             kodirpc.resume_player()
         elif command == "PlayPause":
-            player.pause()  # Kodi's pause() toggles
+            kodirpc.toggle_player()
         elif command == "NextTrack":
             player.playnext()
         elif command == "PreviousTrack":
