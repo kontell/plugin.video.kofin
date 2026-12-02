@@ -30,7 +30,7 @@ from kofin.core import settings, state, toast
 from kofin.core.api import Api
 from kofin.core.http import JellyfinError, Unauthorized
 from kofin.core.log import Logger
-from kofin.service.ports import no_modal
+from kofin.service.ports import DialogRefused, no_modal
 from kofin.core.settings import Credentials
 
 LOG = Logger(__name__)
@@ -297,8 +297,11 @@ def show_picker(
     ]
 
     title = settings.localized(30047) % (creds.display_user or "")
-    with modal("selectdialog"):
-        chosen = xbmcgui.Dialog().multiselect(title, names, preselect=preselect)
+    try:
+        with modal("selectdialog"):
+            chosen = xbmcgui.Dialog().multiselect(title, names, preselect=preselect)
+    except DialogRefused:
+        return
     if chosen is None:
         return  # cancelled; the session and the saved set are left as-is
 

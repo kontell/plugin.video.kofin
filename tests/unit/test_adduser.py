@@ -8,7 +8,7 @@ from kofin.core.http import JellyfinError
 from kofin.plugin import adduser
 from kofin.service import whoswatching
 from kofin.plugin.router import Request
-from tests.unit.fakes import FakeAddon, FakeDialog, FakeWindow
+from tests.unit.fakes import FakeAddon, FakeDialog, FakeWindow, refused_modal
 
 USERS = [
     {"Id": "primary", "Name": "Alice"},
@@ -324,6 +324,18 @@ def test_toggle_persists_chosen_ids(toggle):
 
     assert FakeAddon.store["whoIsWatching"] == "u2,u4"
     assert api.added == [("sess1", "u2"), ("sess1", "u4")]
+
+
+def test_a_refused_picker_changes_nothing(toggle):
+    """Once the service is stopping its modal refuses the picker."""
+    dialog, api = toggle
+    dialog.multiselect_result = [0, 2]
+
+    whoswatching.show_picker(api, _logged_in(), modal=refused_modal)
+
+    assert dialog.multiselects == []
+    assert "whoIsWatching" not in FakeAddon.store
+    assert api.added == []
 
 
 def test_toggle_publishes_the_new_names_before_the_refresh(toggle, monkeypatch):

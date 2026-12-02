@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from kofin.service.ports import DialogRefused
 from kofin.syncplay import ui
 from tests.unit.fakes import FakeAddon, FakeWindow
 
@@ -20,8 +21,10 @@ def kodi_fakes(monkeypatch):
 class MenuManager:
     """What the menu reads and calls on the manager."""
 
-    def __init__(self, in_group=False):
+    def __init__(self, in_group=False, refuse_from=None):
         self._in_group = in_group
+        # The service's modal refuses every dialog from this one on.
+        self.refuse_from = refuse_from
         self.halted = threading.Event()
         self.opened = []
         self.calls = []
@@ -31,6 +34,8 @@ class MenuManager:
 
     @contextmanager
     def modal(self, kind):
+        if self.refuse_from is not None and len(self.opened) >= self.refuse_from:
+            raise DialogRefused(kind)
         self.opened.append(kind)
         yield
 
@@ -119,4 +124,21 @@ def test_a_group_menu_answered_after_halt_leaves_nothing(monkeypatch):
     ui.show_menu(manager)
 
     assert manager.opened == ["selectdialog"]
+    assert manager.calls == []
+
+
+@pytest.mark.parametrize(
+    "in_group, refuse_from, opened",
+    [(False, 0, []), (False, 1, ["selectdialog"]), (True, 0, [])],
+)
+def test_a_refused_dialog_ends_the_menu(monkeypatch, in_group, refuse_from, opened):
+    """Once the service is stopping its modal refuses a dialog, and the menu
+    ends there: at the list of groups, at the name of a new group, or at the
+    group's own menu."""
+    manager = MenuManager(in_group=in_group, refuse_from=refuse_from)
+    monkeypatch.setattr(ui.xbmcgui, "Dialog", MenuDialog([1]))
+
+    ui.show_menu(manager)
+
+    assert manager.opened == opened
     assert manager.calls == []

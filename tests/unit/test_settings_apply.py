@@ -8,6 +8,7 @@ import pytest
 
 from kofin.plugin import librarypicker
 from kofin.plugin.router import Request
+from kofin.service.ports import DialogRefused
 from kofin.service.settings_apply import SettingsApplier
 from kofin.sync import private as sync_db
 from tests.unit.fakes import FakeAddon, FakeWindow
@@ -299,6 +300,24 @@ def test_a_confirmation_closed_by_a_stopped_service_restores_and_starts_nothing(
     assert service.dialogs == ["yesnodialog"]
     assert service.library.commands == []
     assert FakeAddon.store["librarySelection"] == ""
+
+
+def test_a_confirmation_refused_by_a_stopping_service_removes_nothing(monkeypatch):
+    """The service began to stop before the dialog could open: no answer, and
+    nothing to remove."""
+    seed_views(("v-movies", "Movies", "movies"))
+    seed_whitelist("v-movies")
+    service = FakeService()
+    applier = ready_applier(service)
+
+    def refuse(kind):
+        service._stopping.set()
+        raise DialogRefused(kind)
+
+    monkeypatch.setattr(service, "modal", refuse)
+
+    assert applier._confirm_removals(["v-movies"], set()) == []
+    assert not any(call[0] == "yesno" for call in FakeDialog.calls)
 
 
 # --- the confirmation off the callback thread ---------------------------------

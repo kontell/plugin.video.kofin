@@ -2,8 +2,9 @@
 
 Blocks on dialogs; the service runs it on a dedicated worker thread, never on
 the notification loop. Every dialog opens through the manager's ``modal``, so
-the service's teardown closes it, and an answer read once the manager has
-halted is that close, acted on by nothing.
+the service's teardown closes it, or refuses it once the teardown has begun,
+which ends the menu. An answer read once the manager has halted is that close,
+acted on by nothing.
 """
 
 from typing import TYPE_CHECKING, Union
@@ -12,6 +13,7 @@ import xbmcgui
 
 from kofin.core import settings, toast
 from kofin.core.log import Logger
+from kofin.service.ports import DialogRefused
 
 if TYPE_CHECKING:
     from kofin.syncplay.manager import SyncPlayManager
@@ -21,10 +23,13 @@ LOG = Logger(__name__)
 
 
 def show_menu(manager: "SyncPlayManager") -> None:
-    if manager.in_group():
-        _group_menu(manager)
-    else:
-        _join_menu(manager)
+    try:
+        if manager.in_group():
+            _group_menu(manager)
+        else:
+            _join_menu(manager)
+    except DialogRefused:
+        LOG.debug("SyncPlay menu not shown: the service is stopping")
 
 
 def _join_menu(manager: "SyncPlayManager") -> None:

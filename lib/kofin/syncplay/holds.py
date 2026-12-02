@@ -10,6 +10,7 @@ import xbmcgui
 
 from kofin.core import settings
 from kofin.core.log import Logger
+from kofin.service.ports import DialogRefused
 from kofin.syncplay import utils
 from kofin.syncplay.providers import JELLYFIN
 from kofin.syncplay.utils import FOLLOWING, Phase
@@ -425,15 +426,18 @@ class LocalStarts:
         if not manager.in_group() or self._superseded():
             return
 
-        with manager.modal("selectdialog"):
-            selection = xbmcgui.Dialog().select(
-                settings.localized(30568),
-                [
-                    settings.localized(30584),
-                    settings.localized(30580),
-                    settings.localized(30562),
-                ],
-            )
+        try:
+            with manager.modal("selectdialog"):
+                selection = xbmcgui.Dialog().select(
+                    settings.localized(30568),
+                    [
+                        settings.localized(30584),
+                        settings.localized(30580),
+                        settings.localized(30562),
+                    ],
+                )
+        except DialogRefused:
+            return
 
         if manager.halted.is_set():
             # The service closed the dialog as it stopped.

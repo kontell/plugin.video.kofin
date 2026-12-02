@@ -36,6 +36,7 @@ from kofin.service.player import Player
 from kofin.service.remote import RemoteHandler
 from kofin.service.settings_apply import SettingsApplier
 from kofin.service.ports import (
+    DialogRefused,
     DownloadsPort,
     LibraryPort,
     SyncPlayPort,
@@ -1340,10 +1341,17 @@ class Service(xbmc.Monitor):
 
     @contextmanager
     def modal(self, kind: str) -> Iterator[None]:
-        """A dialog of ours is open while the block runs. The caller reads
-        ``_stopping`` after the dialog returns: an answer that arrived once
-        the service stopped is Kodi closing the dialog, not the viewer."""
+        """A dialog of ours is open while the block runs.
+
+        Once the service is stopping the block does not run: DialogRefused is
+        raised instead. ``_close_dialogs`` takes its list under the same lock
+        once ``_stopping`` is set, so a dialog is either on that list or never
+        opens. The caller reads ``_stopping`` after the dialog returns: an
+        answer that arrived once the service stopped is Kodi closing the
+        dialog, not the viewer."""
         with self._dialogs_lock:
+            if self._stopping.is_set():
+                raise DialogRefused(kind)
             self._dialogs[kind] = self._dialogs.get(kind, 0) + 1
         try:
             yield
@@ -1371,8 +1379,8 @@ class Service(xbmc.Monitor):
 
     def _shutdown(self) -> None:
         # The Event is what this generation's HTTP transports check between
-        # retries, and what every start method and dialog worker reads: no
-        # work starts once it is set.
+        # retries, and what every start method, dialog worker and modal()
+        # reads: no work starts and no dialog opens once it is set.
         self._stopping.set()
         # Halted before its dialogs close, SyncPlay reads what they answer as
         # the close (SyncPlayManager.halt).

@@ -13,7 +13,13 @@ import kofin.syncplay.manager as manager_module
 import kofin.syncplay.playback as playback_module
 from kofin.syncplay import utils
 from kofin.syncplay.manager import SyncPlayManager
-from tests.unit.fakes import FakeAddon, FakeWindow, InstantEvent, player_ops_rpc
+from tests.unit.fakes import (
+    FakeAddon,
+    FakeWindow,
+    InstantEvent,
+    player_ops_rpc,
+    refused_modal,
+)
 
 
 def now_iso(delta_ms=0):
@@ -2072,6 +2078,19 @@ class TestStoppedPrompt:
         assert manager.ignore_wait is False
         assert manager._api.named("syncplay_set_ignore_wait") == []
         assert manager._api.named("syncplay_stop") == []
+        assert manager.in_group()
+
+    def test_a_refused_prompt_changes_nothing(self, manager, monkeypatch):
+        """Once the service is stopping its modal refuses the prompt: nothing
+        is asked, and the member is not made a spectator."""
+        manager.modal = refused_modal
+        join(manager)
+
+        asked = self._prompt(manager, monkeypatch, -1)
+
+        assert asked == []
+        assert manager.ignore_wait is False
+        assert manager._api.named("syncplay_set_ignore_wait") == []
         assert manager.in_group()
 
     def test_a_halt_ends_the_grace_before_the_prompt(self, manager, monkeypatch):

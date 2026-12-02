@@ -3,6 +3,8 @@
 import threading
 from datetime import datetime
 
+from kofin.service.ports import DialogRefused
+
 
 class FakeAddon:
     """Stands in for xbmcaddon.Addon with a dict-backed settings store."""
@@ -273,3 +275,8 @@ class InstantEvent(threading.Event):
 
     def wait(self, timeout=None):
         return self.is_set()
+
+
+def refused_modal(kind):
+    """Service.modal once the service is stopping: the dialog never opens."""
+    raise DialogRefused(kind)

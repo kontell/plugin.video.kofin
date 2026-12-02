@@ -28,7 +28,7 @@ from kofin.service.libraryclaim import (
     playing_jellyfin_id,
 )
 from kofin.service.segments import SegmentEngine
-from kofin.service.ports import forward, spawn_once, no_modal
+from kofin.service.ports import DialogRefused, forward, spawn_once, no_modal
 
 if TYPE_CHECKING:
     from kofin.syncplay.manager import SyncPlayManager
@@ -732,22 +732,28 @@ class Player(xbmc.Player):
         return True
 
     def _remove_download_prompt(self, item_id: str, name: str) -> None:
-        with self._modal("yesnodialog"):
-            answer = xbmcgui.Dialog().yesno(
-                settings.localized(30710),  # Remove download
-                settings.localized(30714) % name,
-            )
+        try:
+            with self._modal("yesnodialog"):
+                answer = xbmcgui.Dialog().yesno(
+                    settings.localized(30710),  # Remove download
+                    settings.localized(30714) % name,
+                )
+        except DialogRefused:
+            return
         if not answer:
             return
         ipc.notify(ipc.DOWNLOAD_REMOVE, {"Ids": [item_id]})
 
     def _delete_prompt(self, item: JsonDict) -> None:
         name = item.get("Name") or ""
-        with self._modal("yesnodialog"):
-            answer = xbmcgui.Dialog().yesno(
-                xbmc.getLocalizedString(117),  # Delete
-                settings.localized(30506) % name,
-            )
+        try:
+            with self._modal("yesnodialog"):
+                answer = xbmcgui.Dialog().yesno(
+                    xbmc.getLocalizedString(117),  # Delete
+                    settings.localized(30506) % name,
+                )
+        except DialogRefused:
+            return
         if not answer:
             return
         try:

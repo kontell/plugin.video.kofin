@@ -7,6 +7,7 @@ import pytest
 from kofin.core import ipc, state
 from kofin.core.urls import play_path
 from kofin.service.main import LOST_TOAST_GRACE_SECONDS, Backoff, Service
+from kofin.service.ports import DialogRefused
 from tests.unit.fakes import FakeAddon, FakeLibrary, FakeWindow
 
 # How long a stray worker is given to finish before it is called a leak. Only
@@ -2135,6 +2136,33 @@ def test_shutdown_closes_the_dialogs_the_service_has_open(monkeypatch):
         "Dialog.Close(selectdialog,true)",
         "Dialog.Close(yesnodialog,true)",
     ]
+
+
+def test_a_dialog_asked_for_once_the_service_is_stopping_never_opens():
+    """The teardown closes the dialogs on its list once: one that opened after
+    it took the list would stay up with nothing to close it."""
+    service = Service()
+    service._stopping.set()
+    opened = []
+
+    with pytest.raises(DialogRefused):
+        with service.modal("selectdialog"):
+            opened.append("selectdialog")
+
+    assert opened == []
+    assert service._dialogs == {}
+
+
+def test_the_teardown_refuses_dialogs_before_it_lists_the_open_ones(monkeypatch):
+    service = Service()
+    refusing = []
+    monkeypatch.setattr(
+        service, "_close_dialogs", lambda: refusing.append(service._stopping.is_set())
+    )
+
+    service._shutdown()
+
+    assert refusing == [True]
 
 
 def test_nothing_starts_once_the_service_is_stopping(monkeypatch):

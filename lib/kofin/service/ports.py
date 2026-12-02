@@ -153,6 +153,12 @@ def forward(manager: Optional[object], name: str, *args: Any) -> None:
         LOG.exception("SyncPlay %s hook failed", name)
 
 
+class DialogRefused(Exception):
+    """What Service.modal raises in place of a dialog asked for once the
+    service is stopping: the dialog does not open, and its caller ends as it
+    would on a dialog the teardown closed."""
+
+
 def no_modal(kind: str) -> AbstractContextManager[None]:
     """The dialog record of a player or picker built without a service."""
     return nullcontext()
