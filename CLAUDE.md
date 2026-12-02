@@ -1132,6 +1132,11 @@ What remains is kofin's own:
   and the stop prompt and the SyncPlay menu open their dialogs through the service's
   `modal()`, which the teardown closes. The service halts the manager before it closes them,
   so an answer read after `halt()` is the close, and nothing acts on it.
+- **The websocket stops by waking its read loop, never by closing the socket from the
+  service thread** (`WSClient.stop`, `ws._wake`). A descriptor closed while `run_forever`
+  waits in its select wakes nothing, and the loop sat out the select's 10 s timeout on about
+  one stop in five. A close frame and a `shutdown(SHUT_RDWR)` leave the descriptor readable;
+  the loop wakes, finds `keep_running` off and tears the connection down itself.
 - A sync thread that will not stop is a thread inside the HTTP retry ladder
   (`docs/library-thread-stop.md`); the two rules that follow are easy to undo.
 - **Never call `xbmc.Player.stop()`** — use `core/kodirpc.py::stop_player`. Kodi's binding sends

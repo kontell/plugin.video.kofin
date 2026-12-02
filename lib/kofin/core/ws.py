@@ -5,6 +5,7 @@ is the service's business.
 """
 
 import json
+import socket
 import threading
 import time
 from http import HTTPStatus
@@ -189,27 +190,21 @@ class WSClient(threading.Thread):
             self._keepalive.stop()
             self._keepalive = None
         app = self._app
-        # The raw-socket handle is taken before close(): WebSocketApp.close()
-        # drops its reference on the way through, and the escalation below
-        # needs something left to sever.
+        # The socket is taken before the wake: the read loop's teardown drops
+        # the app's reference, and the escalation below needs one to sever.
         sock = getattr(app, "sock", None)
         if app is not None:
-            try:
-                app.close()
-            except Exception as error:  # pragma: no cover - defensive
-                LOG.debug("websocket close failed: %s", error)
+            app.keep_running = False
+            _wake(sock)
         if not self.is_alive():
             return
         self.join(timeout=5)
         if not self.is_alive():
             return
-        # The graceful close did not unblock the receive loop. That is what a
-        # close handshake that raised looks like: the descriptor stays open,
-        # recv() keeps delivering, and the thread outlives every deadline —
-        # which blocks Kodi's script finalisation outright ("waiting on
-        # thread"), because Kodi will not finalise a script while a thread it
-        # started is alive. WebSocket.shutdown() closes the raw socket with no
-        # handshake, which fails the pending recv immediately.
+        # The wake did not end the receive loop, and Kodi will not finalise a
+        # script while a thread it started is alive ("waiting on thread").
+        # WebSocket.shutdown() closes the raw socket with no handshake, which
+        # fails a pending recv immediately.
         try:
             if sock is not None:
                 sock.shutdown()
@@ -333,6 +328,31 @@ class WSClient(threading.Thread):
                     self._on_rejected()
                 except Exception:
                     LOG.exception("rejected-session callback failed")
+
+
+def _wake(sock: Any) -> None:
+    """End run_forever's read loop from another thread: a close frame, then a
+    shutdown of the socket under the loop, which closes the socket itself.
+
+    WebSocketApp.close() closes the descriptor from this thread instead, and
+    one closed while the loop waits in its select wakes nothing, so the loop
+    waits out the select's timeout (websocket-client 1.6.4, Dispatcher.read).
+    A shutdown leaves the descriptor open and readable: the loop wakes, finds
+    keep_running off, and tears the connection down.
+    """
+    if sock is None:
+        return
+    try:
+        sock.send_close()
+    except Exception as error:
+        LOG.debug("websocket close frame not sent: %s", error)
+    raw = getattr(sock, "sock", None)
+    if raw is None:
+        return
+    try:
+        raw.shutdown(socket.SHUT_RDWR)
+    except OSError as error:
+        LOG.debug("websocket socket shutdown failed: %s", error)
 
 
 class _KeepAlive(threading.Thread):
