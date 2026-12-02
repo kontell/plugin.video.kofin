@@ -102,7 +102,7 @@ def test_deliberate_stop_is_not_a_drop(client):
     ws, events = client
 
     ws._handle_open(None)
-    ws._stop = True
+    ws._stopping = True
     ws._handle_close(None, 1000, "bye")
 
     assert events["disconnected"] == 0
@@ -384,7 +384,7 @@ def test_a_stopped_client_dispatches_nothing():
     events = []
     client = _liveness_client(events)
 
-    client._stop = True
+    client._stopping = True
     client._handle_message(
         None, '{"MessageType": "LibraryChanged", "Data": {"ItemsAdded": ["x"]}}'
     )
@@ -404,7 +404,7 @@ def test_a_connect_landing_after_stop_spawns_nothing():
         on_connected=lambda: connected.append(1),
     )
 
-    client._stop = True
+    client._stopping = True
     client._handle_open(None)
 
     assert connected == []
@@ -622,7 +622,7 @@ def test_each_attempt_builds_a_fresh_app(monkeypatch):
     def build_then_stop():
         app = real_build()
         if len(built) >= 2:
-            client._stop = True  # two attempts is enough to prove the point
+            client._stopping = True  # two attempts is enough to prove the point
         return app
 
     client._build_app = build_then_stop
@@ -671,6 +671,6 @@ def test_a_handshake_that_succeeds_clears_the_rejection(monkeypatch):
         on_connected=lambda: None,
     )
     ws.rejected = True
-    ws._stop = True  # the open returns before the keepalive machinery
+    ws._stopping = True  # the open returns before the keepalive machinery
     ws._handle_open(None)
     assert ws.rejected is False

@@ -115,7 +115,9 @@ class WSClient(threading.Thread):
         self._on_event = on_event
         self._on_connected = on_connected
         self._on_disconnected = on_disconnected
-        self._stop = False
+        # Not ``_stop``: threading.Thread on Python 3.12 and earlier calls
+        # self._stop() when join() or is_alive() finds the thread ended.
+        self._stopping = False
         # Whether the socket is currently up: run_forever returns on every
         # failure and the run loop retries, so the flag is what turns that
         # stream into one edge per actual transition.
@@ -134,7 +136,7 @@ class WSClient(threading.Thread):
         # leaks past a service restart. Module-global to websocket-client,
         # which is fine — kofin owns the only websocket in this process.
         websocket.setdefaulttimeout(10)
-        while not self._stop:
+        while not self._stopping:
             # A fresh app per attempt, because WebSocketApp.teardown() is
             # one-shot per instance: ``has_done_teardown`` is set in
             # __init__ and never reset by run_forever (websocket-client
@@ -145,7 +147,7 @@ class WSClient(threading.Thread):
             # in place, and the next run_forever raises "socket is already
             # opened".
             self._app = self._build_app()
-            if self._stop:
+            if self._stopping:
                 break
             # No ping_timeout and no reconnect=. ping_timeout tears healthy
             # connections down: the server's own 2-minute keepalive ping
@@ -170,7 +172,7 @@ class WSClient(threading.Thread):
             # queue on each of its own waits
             # (RetardedAsyncCallbackHandler::makePendingCalls).
             wait = REJECTED_RETRY_SECONDS if self.rejected else RECONNECT_SECONDS
-            if self._stop or xbmc.Monitor().waitForAbort(wait):
+            if self._stopping or xbmc.Monitor().waitForAbort(wait):
                 break
         LOG.debug("websocket thread exit")
 
@@ -185,7 +187,7 @@ class WSClient(threading.Thread):
         )
 
     def stop(self) -> None:
-        self._stop = True
+        self._stopping = True
         if self._keepalive is not None:
             self._keepalive.stop()
             self._keepalive = None
@@ -216,7 +218,7 @@ class WSClient(threading.Thread):
 
     def _handle_open(self, app: "websocket.WebSocketApp") -> None:
         self.rejected = False
-        if self._stop:
+        if self._stopping:
             # A connect completing while stop() tears the client down must
             # not restart the machinery: the keepalive it would spawn has no
             # stop() left to run it down, and the connected callback would
@@ -250,7 +252,7 @@ class WSClient(threading.Thread):
         was_connected = self._connected
         self._connected = False
 
-        if not was_connected or self._stop:
+        if not was_connected or self._stopping:
             return
 
         LOG.debug("websocket disconnected (%s %s)", status_code, message)
@@ -287,7 +289,7 @@ class WSClient(threading.Thread):
         return True
 
     def _handle_message(self, app: "websocket.WebSocketApp", raw: str) -> None:
-        if self._stop:
+        if self._stopping:
             # A stopped client hands its owner nothing: the service is
             # mid-teardown and the objects the callback reaches — the
             # Library, the kofin database — may already be gone.
