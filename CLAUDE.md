@@ -349,6 +349,19 @@ What remains is kofin's own:
   every directory the pass re-listed, the removal's scans included, and reads those directories
   alone unless every directory was re-listed. A library counts as checked only once its scan
   and that check have run.
+- **A song Kodi lacks is added before its directory is listed again, where the listing could cost
+  others their rows** (`MusicPass.scan`, `walk.MISSING`, `provider.missing_songs`). Why Kodi 22
+  drops songs when the directory with the highest song ids is listed with a new one, and how a
+  listing elsewhere adds songs to it, is in `kodi-library-data`'s plugin-sources page, not here.
+  A box set the server added to in three batches re-listed itself for an hour, each pass losing
+  as many songs as it filed. So a scan of its own has the part list the songs Kodi lacks first,
+  for the directory that holds the highest ids acknowledged and for one a song acknowledged in it
+  is missing from (`MusicPass._short`), and for no other: there it would file every new song
+  twice. **The two are never one scan**, or every song of the directory leaves every listing. The
+  order of a listing cannot stand in for it, since an album without a MusicBrainz id is not filed
+  in that order. Two songs of one recording are left to the full listing: Kodi would move the row
+  of the one it holds to the one it is handed. Kodi 23 is free of it, and nothing asks which Kodi
+  it is.
 - **`song_tags` is total.** It is both the listing and the hash the pass compares; a track
   number that does not parse is the missing-field zero (`metadata._int`), never an error, or
   one song skips the scan of every directory in its library on every pass.
@@ -469,15 +482,21 @@ What remains is kofin's own:
   a stuck show, and a command of the viewer's runs the pass at once. A repair backs off like
   any other pass: the flag stays set until one succeeds, and a failing repair after a complete
   listing ran on every tick. The traceback is logged once, a debug line after, and a repeated
-  failure does not pull the catch-up forward.
+  failure does not pull the catch-up forward. A pass whose scans left songs without a row is such
+  a failure (`SongsLost`) though what it filed stands: each of them ended well, so one that lost
+  as many songs as it filed ran again at once for ever. The failure's text carries no count that
+  moves (the salt's did), and the pass's wait is its own: a tick that fails nothing while it
+  lasts neither ends it nor runs a stage for it, or for what only a pass moves (`_idle_until`).
+  That is what is done with nothing pending (the folder bindings, a held setting), the items and
+  songs it has not filed, and the listing of a library being rebuilt.
 - **The tick asks `has_pending`, never `pending()`, to test for work.** Loading every pending
   payload twice a second kept the idle service at a third of a core on 31,000 rows.
 - **A tick that finds nothing owed runs no stage until work arrives or a stage is due**
   (`Library._idle_until`, `_work_arrived`). The ticks after it look at the queue, the rows
   Kodi removed, the store's wake, the end of a play and the next deadline (the catch-up, the
-  folder bindings, a held setting, the grace after a play, a song claim's retry), and ask the
-  store nothing: every stage twice a second with nothing to do was 10.6 % of a core on the
-  LibreELEC box, and 0.12 % without. What a play holds back waits idle as well, since the
+  folder bindings, a held setting, the grace after a play, a song claim's retry, a failed
+  pass's), and ask the store nothing: every stage twice a second with nothing to do was 10.6 % of
+  a core on the LibreELEC box, and 0.12 % without. What a play holds back waits idle as well, since the
   server's save at the start of a play comes back while the item plays and is held to its end.
   Work a stage keeps in memory between ticks needs a deadline in `_idle_until` or an arrival in
   `_work_arrived`, and a write another thread makes for the library thread goes through a
@@ -1022,7 +1041,8 @@ What remains is kofin's own:
   older acknowledgement listed one as owned. Two episodes on the box looped on
   "readback differs: art" every 35 s after the artwork cap moved every URL but their show's.
 - **A music directory Kodi skips after a stopped scan is salted** (`store.bump_salt`, once
-  per directory and pass, folded into every listed song's date and the folder's root label).
+  per directory and pass, folded into every listed song's date and the folder's root label), and
+  so is one a song acknowledged in it is missing from, by the pass that puts the song back.
   `CMusicInfoScanner::DoScan` stores the directory hash whatever `RetrieveMusicInfo` wrote,
   so a scan stopped mid-directory leaves a hash every later scan skips on.
 - The wake-time FastSync on `GUI.OnScreensaverDeactivated` is **unconditional on purpose**: it is

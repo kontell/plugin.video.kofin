@@ -123,6 +123,162 @@ def _raise(repair=False):
     raise RuntimeError(STUCK)
 
 
+def test_a_pass_that_loses_songs_waits_twice_as_long_each_time(failing):
+    """It filed what it was given and left others without a row, which the
+    next pass files at the cost of others again: nothing to a pass that
+    failed, and the same for as long as nothing stops it."""
+    w, clock, runs, errors, until = failing
+    lost = [15, 14, 13]
+
+    def reconcile(repair=False):
+        runs.append(clock[0])
+        return lost.pop(0) if lost else 13
+
+    native = SimpleNamespace(reconcile=reconcile, settings_owed=False)
+    while clock[0] < 260:
+        try:
+            w.apply(native)
+        except library.SongsLost:
+            pass
+        clock[0] += 1
+    assert gaps(runs) == [5, 10, 20, 40, 80]
+
+
+def test_a_pass_that_loses_no_song_forgets_the_ones_that_did(failing):
+    w, clock, runs, errors, until = failing
+    for _ in range(2):
+        with pytest.raises(library.SongsLost):
+            w.apply(SimpleNamespace(reconcile=lambda repair=False: 3))
+        clock[0] = w._retry_at
+    w.apply(SimpleNamespace(reconcile=lambda repair=False: 0))
+    assert w._failure is None and w._repeated is None
+
+
+def test_a_repair_that_loses_songs_is_not_run_again_as_a_repair(failing):
+    """Every row was compared: what is left to do is pending."""
+    w, clock, runs, errors, until = failing
+    w._repair = True
+    with pytest.raises(library.SongsLost):
+        w.apply(SimpleNamespace(reconcile=lambda repair=False: 3))
+    assert not w._repair
+
+
+def test_a_pass_failing_again_is_a_repeat_whatever_the_ticks_between_did(
+    failing, monkeypatch
+):
+    """An event ends the tick's wait, and the tick it starts fails nothing
+    while the pass's retry is not due: the pass's own wait goes on growing,
+    and its traceback is logged once."""
+    w, clock, runs, errors, until = failing
+    logged = []
+    monkeypatch.setattr(
+        library,
+        "LOG",
+        SimpleNamespace(
+            exception=lambda *a: logged.append("exception"),
+            debug=lambda *a: logged.append(a[2]),
+        ),
+    )
+    waits = []
+    for _ in range(4):
+        try:
+            w.apply(SimpleNamespace(reconcile=_raise, settings_owed=False))
+        except RuntimeError as error:
+            w._note_work_failure(error)
+            w._log_failure("API video sync will retry", error)
+        waits.append(w._retry_at - clock[0])
+        w._work_failures = {}
+        w._work_delay = library.RETRY_FIRST
+        clock[0] = w._retry_at
+    assert waits == [5, 10, 20, 40]
+    # Whole the first time, then a line that says how long the wait is.
+    assert logged == ["exception", 10, 20, 40]
+
+
+def test_work_whose_pass_failed_waits_idle_for_its_retry(failing, store):
+    w, clock, runs, errors, until = failing
+    w._catchup_due = w._bindings_due = 10**9
+    w._playlists_due = False
+    native = SimpleNamespace(settings_owed=False)
+    assert w._idle_until(native) is None
+    with pytest.raises(RuntimeError):
+        w.apply(SimpleNamespace(reconcile=_raise, settings_owed=False))
+    assert w._idle_until(native) == 105
+    w._repair = True
+    assert w._idle_until(native) == 105
+    clock[0] = 105
+    assert w._idle_until(native) is None
+    clock[0] = 102
+    # Work the pass did not fail on is tried at once.
+    store.publish([movie(), movie("b")], library=LIB)
+    assert w._idle_until(native) is None
+
+
+@pytest.fixture
+def waiting(failing):
+    """A worker whose pass failed at 100 s and is retried at 105, with
+    nothing else due."""
+    w, clock, runs, errors, until = failing
+    w._catchup_due = w._bindings_due = w._settings_due = 10**9
+    w._playlists_due = False
+    with pytest.raises(RuntimeError):
+        w.apply(SimpleNamespace(reconcile=_raise, settings_owed=False))
+    assert w._idle_until(SimpleNamespace(settings_owed=False)) == 105
+    return w, clock
+
+
+@pytest.mark.parametrize(
+    "only_the_pass_moves",
+    [
+        # apply gets to these two with nothing pending.
+        lambda w: setattr(w, "_bindings_due", 0.0),
+        lambda w: setattr(w, "_settings_due", 0.0),
+        # New items the pass has not filed, and songs not filed to claim.
+        lambda w: w.arrivals.arriving.update(a=None),
+        lambda w: w.arrivals.songs.update(a=LIB),
+        # The listing of a library being rebuilt waits for its rows to leave,
+        # and the catch-up with it.
+        lambda w: (w._rebuilding.add(LIB), setattr(w, "_catchup_due", 0.0)),
+        lambda w: (w._rebuilding.add(LIB), setattr(w, "_full_due", True)),
+    ],
+    ids=["bindings", "settings", "arriving", "songs", "rebuild", "rebuild-full"],
+)
+def test_what_only_a_pass_moves_waits_with_it(waiting, only_the_pass_moves):
+    w, clock = waiting
+    only_the_pass_moves(w)
+    owed = SimpleNamespace(settings_owed=True)
+    assert w._idle_until(owed) == 105
+    # And is due again as soon as the pass is.
+    clock[0] = 105
+    assert w._idle_until(owed) is None
+
+
+@pytest.mark.parametrize(
+    "due, until",
+    [
+        (lambda w: setattr(w, "_catchup_due", 103.0), 103.0),
+        # A claim that failed: its songs are filed, whatever the pass left.
+        (
+            lambda w: (
+                w.arrivals.songs.update(a=LIB),
+                setattr(w.arrivals, "claim_retry_at", 104.0),
+            ),
+            104.0,
+        ),
+        (lambda w: w._held_userdata.update(a=({}, 80.0)), 80.0),
+        (lambda w: setattr(w, "_full_due", True), None),
+        (lambda w: setattr(w, "_playlists_due", True), None),
+        (lambda w: w.store.local("a", {"playcount": 1}), None),
+    ],
+    ids=["catch-up", "claim", "userdata", "listing", "playlists", "outbox"],
+)
+def test_what_needs_no_pass_is_due_while_one_waits(waiting, due, until, monkeypatch):
+    monkeypatch.setattr(library, "HELD_USERDATA_GRACE", 0.0)
+    w, clock = waiting
+    due(w)
+    assert w._idle_until(SimpleNamespace(settings_owed=False)) == until
+
+
 # -- a show another source shares --------------------------------------------
 
 LOCAL = "/local/Shows/Show/"

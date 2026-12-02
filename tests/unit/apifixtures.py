@@ -415,6 +415,7 @@ def worker(store, server, selected, monkeypatch, feed=None):
     w._retry_at = 0.0
     w._failed_with = None
     w._repeated = None
+    w._next_try = 0.0
     w._work_failures = {}
     w._work_delay = library.RETRY_FIRST
     w._work_failed_with = ()

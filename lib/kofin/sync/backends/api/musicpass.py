@@ -48,6 +48,8 @@ class MusicPass:
         # catalogue (Store.listed). A scan stopped before a directory never
         # asks for it, and a song's tags reach Kodi only through it.
         self.listed: set[tuple[str, str]] = set()
+        # Songs its scans left without a row, pending again for the next.
+        self.lost = 0
         # Whether this pass read a whole library's rows: every song for the
         # comparison (check_due, lost_songs) or every album payload for a
         # scan; the pass hands that heap back (Native.reconcile).
@@ -229,6 +231,7 @@ class MusicPass:
             lost = self.lost_songs(library, rescanned, entries)
             if lost:
                 self.store.invalidate(lost)
+                self.lost += len(lost)
                 LOG.warning(
                     "music: %d acknowledged songs missing after the scan;"
                     " pending again",
@@ -253,43 +256,59 @@ class MusicPass:
         scanned a part at a time: each scan is of a directory that lists
         ``paths.MUSIC_PART`` of them, and the scanner goes into each.
         ``expected`` is the number of songs the scan should add, for the bar.
+
+        The songs a directory lacks are added to the rows it has before it is
+        listed again where its listing could cost it others (``_short``), so
+        that the listing only replaces rows that have an id to keep. Their
+        scan is over before that one begins: Kodi keeps the id of a path it files a song under for as
+        long as a scan runs (AddPath), and a directory's listing has the
+        path's row removed with its songs, so a directory added to and listed
+        in one scan would have every song filed under a path of no row.
         """
         if not folders:
             return
         self.read_library = True
         every = walk.root_folders(self.store, library)
         rows = walk.rows(self.store, library, folders, self.album_items(library))
+        missing = walk.missing(rows, self._short(library, folders))
         # The applier reads the album payloads again after the scan; held
         # across it they are memory Kodi's scanner wants for its page cache.
         self._album_items.pop(library, None)
-        self.store.plan_walk(library, rows)
-        parts = walk.parts(len(rows))
         LOG.debug(
-            "music: %d of %d directories changed; scanning them in %d part(s)",
+            "music: %d of %d directories changed; scanning them in %d part(s),"
+            " %d of them for the songs Kodi lacks first",
             len(rows),
             len(every | set(folders)),
-            parts,
+            walk.parts(len(rows)),
+            len(missing),
         )
         began = time.monotonic()
-        directories = [paths.music_part(self.key, library, n) for n in range(parts)]
         # One phase of the bar for the whole plan: Kodi's count of the
         # library's songs climbing towards ``expected`` across the parts,
         # where a phase a part would start the bar again thirty-two
         # directories on.
         native = self.native
-        location = paths.parse(directories[0])
+        location = paths.parse(paths.walk_dir(self.key, library))
         heading = native.scan_heading(location, "music")
         saved = native.progress.phase(int(expected), heading) if expected else None
         try:
-            native.scan(
-                directories,
-                "music",
-                on_poll=(
-                    native.scan_watch(location, heading, int(expected))
-                    if saved is not None
-                    else None
-                ),
+            watch = (
+                native.scan_watch(location, heading, int(expected))
+                if saved is not None
+                else None
             )
+            for plan in (missing, rows):
+                if not plan:
+                    continue
+                self.store.plan_walk(library, plan)
+                native.scan(
+                    [
+                        paths.music_part(self.key, library, n)
+                        for n in range(walk.parts(len(plan)))
+                    ],
+                    "music",
+                    on_poll=watch,
+                )
         finally:
             if saved is not None:
                 native.progress.restore(saved)
@@ -309,6 +328,37 @@ class MusicPass:
                 len(listed),
                 len(folders),
             )
+
+    def _short(self, library: str, folders: Collection[str]) -> set[str]:
+        """The directories among ``folders`` that have rows, lack a song of
+        theirs, and can lose others to it (``walk.MISSING``).
+
+        That takes the highest song id: where a song outside the directory
+        has it, nothing Kodi numbers comes near those of its songs. Which it
+        is, the acknowledgements say, and they can be wrong of what Kodi has
+        dropped since: a directory a song is lost from is one of these
+        whatever they say.
+        """
+        members = self.store.members("Audio", library, folders)
+        if not members:
+            return set()
+        readback = self.native.readback
+        readback.songs_in(library, members)
+        newest: Optional[int] = None
+        short = set()
+        for folder, songs in members.items():
+            rows = readback.scope("Audio", library, folder)
+            missing = songs - rows.keys()
+            if not rows or not missing:
+                continue
+            if newest is None:
+                newest = self.store.newest("Audio")
+            if newest <= max(row["songid"] for row in rows.values()) or any(
+                known.applied.get("dir") == folder
+                for known in self.store.mappings_of(missing).values()
+            ):
+                short.add(folder)
+        return short
 
     def lost_songs(
         self, library: str, folders: set[str], entries: abc.Mapping[str, Entry]
@@ -440,6 +490,7 @@ class MusicPass:
                 )
             mappings = self.store.mappings_of(songs)
         revived: dict[str, Record] = {}
+        lost: set[str] = set()
         if songs:
             # The bar names the phase and the log times it.
             began = time.monotonic()
@@ -461,6 +512,8 @@ class MusicPass:
                 applied = mapping.applied if mapping else {}
                 if row is None:
                     moved(record, missing=True)
+                    if applied.get("dir") == folder:
+                        lost.add(folder)
                 elif mapping is None:
                     # Imported but never acknowledged (a userdata patch
                     # failed): the row has the tags of the listing that made
@@ -487,6 +540,10 @@ class MusicPass:
             if revived:
                 self.store.invalidate(revived)
                 upserts.update(revived)
+            for folder in sorted(lost):
+                # Kodi had the song: what it remembers of the directory can
+                # be this very listing, which it would skip.
+                self.store.bump_salt(folder)
             LOG.debug(
                 "music: %d songs compared in %.1f s; %d directories to scan,"
                 " %d applied songs put back",

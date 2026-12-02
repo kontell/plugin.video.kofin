@@ -4,6 +4,9 @@ Two listings are made of them. The library's music root names every one,
 for a walk Kodi makes on its own account. A scan the pass asks for visits
 the ones it names and no others, a part at a time (``paths.MUSIC_PART``),
 in the same order under the same labels.
+
+A plan can also name a directory for the songs Kodi lacks of it alone
+(``MISSING``): the part then lists those songs itself.
 """
 
 from typing import TYPE_CHECKING, Any, Optional
@@ -13,6 +16,19 @@ from . import metadata, paths
 
 if TYPE_CHECKING:
     from .store import Store
+
+
+# A row of a plan that stands for the songs Kodi holds no row for in the
+# directory named after it. A music scan removes the songs of the directory
+# it scans and files each song it is handed under the path in the song's own
+# URL (RemoveSongsFromPath, AddSong), so songs a part lists itself are added
+# to their album's directory and cost it nothing. Added by the directory's
+# own listing they can cost other songs their rows: that listing has every
+# song of the directory removed first, SQLite numbers a new row from the
+# highest id left in the table (Kodi 22 declares no AUTOINCREMENT), and each
+# id it hands out that a removed song is to have back is one the song is then
+# refused.
+MISSING = "missing/"
 
 
 def root_folders(store: "Store", library: str) -> set[str]:
@@ -63,6 +79,15 @@ def rows(
         ),
         key=lambda row: (row[1], row[0]),
     )
+
+
+def missing(
+    planned: Iterable[tuple[str, str]], folders: Iterable[str]
+) -> list[tuple[str, str]]:
+    """The rows of a plan that are of ``folders``, as rows that stand for the
+    songs Kodi lacks of each."""
+    wanted = set(folders)
+    return [(MISSING + folder, label) for folder, label in planned if folder in wanted]
 
 
 def parts(count: int) -> int:

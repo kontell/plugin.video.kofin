@@ -412,6 +412,17 @@ def _signature(error: BaseException) -> str:
     return re.sub(r"0x[0-9a-fA-F]+", "0x?", "%s: %s" % (type(error).__name__, error))
 
 
+class SongsLost(RuntimeError):
+    """A pass that filed what it was given and left songs filed before it
+    without a row. A failure to the retry alone: the next pass files them
+    again, and passes that each lose as many as they file would never wait.
+    The text carries no count, so that two of them are the same failure
+    (``_signature``)."""
+
+    def __init__(self) -> None:
+        super().__init__("songs missing after a music scan")
+
+
 class Library(threading.Thread):
     def __init__(
         self, api: "Api", player: Optional["Player"], api_factory: Callable[[], "Api"]
@@ -478,8 +489,10 @@ class Library(threading.Thread):
         self._work_delay = RETRY_FIRST
         self._work_failed_with: tuple[Any, ...] = ()
         self._failed_with: Optional[tuple[int, int]] = None
-        # The failure the last pass raised when it repeated the one before.
+        # The failure last noted when it repeated the one before, and how
+        # long its next try waits, for the log.
         self._repeated: Optional[BaseException] = None
+        self._next_try = 0.0
 
     def stop_client(self) -> None:
         self.stop_thread = True
@@ -654,29 +667,46 @@ class Library(threading.Thread):
         """When a stage is next due, or None while one still has work.
 
         Until then the ticks run no stage: everything else that gives a
-        stage work arrives through ``_work_arrived``.
+        stage work arrives through ``_work_arrived``. Work whose last pass
+        failed is due when its retry is, and what only a pass moves waits
+        with it: the rows and the new items it left, the listing of a
+        library being rebuilt, and what is done with nothing pending.
         """
+        waiting = self._waiting_out_failure()
+        # refresh has run this tick, so a library still being rebuilt has rows
+        # in Kodi, and nothing is listed until they have left.
+        listing = not self._rebuilding
         if (
-            self._repair
-            or self._full_due
-            or self._rebuilding
-            or self._playlists_due
-            or self.arrivals.arriving
+            self._playlists_due
             or self._bar().attended
-            or self.store.has_pending()
             or self.store.local_pending()
+            or (self._full_due and listing)
         ):
             return None
-        due = [self._catchup_due, self._bindings_due]
-        if native.settings_owed:
-            due.append(self._settings_due)
+        if not waiting and (
+            self._repair
+            or self._rebuilding
+            or self.arrivals.arriving
+            or self.store.has_pending()
+        ):
+            return None
+        due = [self._catchup_due] if listing else []
+        if waiting:
+            due.append(self._retry_at)
+        else:
+            due.append(self._bindings_due)
+            if native.settings_owed:
+                due.append(self._settings_due)
         due.extend(
             stopped + HELD_USERDATA_GRACE
             for _, stopped in self._held_userdata.values()
             if stopped is not None
         )
-        if self.arrivals.songs:
-            due.append(self.arrivals.claim_retry_at)
+        claim = self.arrivals.claim_retry_at
+        # A claim that failed has its time ahead; one of songs the pass has
+        # not filed has none.
+        if self.arrivals.songs and not (waiting and claim <= time.monotonic()):
+            due.append(claim)
         return min(due)
 
     def _work_arrived(self, native: Native, idle_until: float) -> bool:
@@ -1782,7 +1812,7 @@ class Library(threading.Thread):
         LOG.debug(
             "%s, the same way again; next try in %.0f s unless new work arrives: %s",
             message,
-            self._failure_delay,
+            self._next_try,
             error,
         )
 
@@ -1801,9 +1831,13 @@ class Library(threading.Thread):
             else RETRY_FIRST
         )
         self._work_failures[signature] = delay
-        self._work_delay = max(self._work_failures.values())
-        self._failure_delay = self._work_delay
-        self._repeated = error if repeated else None
+        self._work_delay = self._next_try = max(self._work_failures.values())
+        if error is self._repeated:
+            # The pass counts it a repeat (_note_failure), which a tick that
+            # failed nothing while the retry waited leaves standing.
+            self._next_try = max(self._next_try, self._failure_delay)
+        else:
+            self._repeated = error if repeated else None
         self._work_failed_with = self._work_signature()
 
     def _work_signature(self) -> tuple[Any, ...]:
@@ -1836,6 +1870,7 @@ class Library(threading.Thread):
             min(self._failure_delay * 2, RETRY_MAX) if repeated else RETRY_FIRST
         )
         self._failure = signature
+        self._next_try = self._failure_delay
         self._retry_at = time.monotonic() + self._failure_delay
         self._failed_with = self.store.pending_signature()
         self._repeated = error if repeated else None
@@ -1866,7 +1901,7 @@ class Library(threading.Thread):
             populated = {kind: self.store.populated(kind) for kind in HAS_CONTENT}
             began = time.monotonic()
             try:
-                native.reconcile(repair=self._repair)
+                lost = native.reconcile(repair=self._repair)
                 LOG.debug("native pass done in %.1f s", time.monotonic() - began)
             except InterruptedError:
                 raise
@@ -1874,7 +1909,8 @@ class Library(threading.Thread):
                 self._note_failure(error)
                 raise
             else:
-                self._failure = self._repeated = None
+                if not lost:
+                    self._failure = self._repeated = None
             finally:
                 # A home widget whose last fetch found nothing is deaf to
                 # every later library announcement, and the skin's widget
@@ -1885,6 +1921,10 @@ class Library(threading.Thread):
                     if not before and self.store.populated(kind):
                         self._reload_owed.add(kind)
             self._repair = False
+            if lost:
+                loss = SongsLost()
+                self._note_failure(loss)
+                raise loss
             self._status(xbmc.getLocalizedString(20177))
             # The playlists and the skin's reload follow, counting nothing.
             self._bar().working(progress.WAITING)

@@ -11,6 +11,7 @@ told to ask the server for the item (``_viewer_asked``).
 """
 
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -181,7 +182,14 @@ def serve(request: "Request") -> None:
         if location.part is None:
             _walk_parts(request, store, location.key, location.library)
         else:
-            _music_part(request, store, location.key, location.library, location.part)
+            _music_part(
+                request,
+                store,
+                location.key,
+                location.library,
+                location.part,
+                features,
+            )
         return
     if action == "check_exists":
         # The source is in the query, never base_url: Kodi's argv[0], which
@@ -532,15 +540,31 @@ def _music_root(request: "Request", store: Store, key: str, library: str) -> Non
 
 
 def _music_part(
-    request: "Request", store: Store, key: str, library: str, index: int
+    request: "Request",
+    store: Store,
+    key: str,
+    library: str,
+    index: int,
+    features: Collection[str] = frozenset(),
 ) -> None:
     """One part of the scan the pass planned (store.plan_walk): its
-    directories under the labels planned for them, with no payload read. A
-    part the plan does not reach lists nothing, and that costs nothing: no
-    song is filed under a part, so a scan of one removes none."""
-    _album_folders(
-        request, key, library, store.walk_part(library, index, paths.MUSIC_PART)
-    )
+    directories under the labels planned for them, with no payload read, or
+    in a plan of those the songs Kodi lacks of each (walk.MISSING). A part
+    the plan does not reach lists nothing, and that costs nothing: no song
+    is filed under a part, so a scan of one removes none."""
+    rows = store.walk_part(library, index, paths.MUSIC_PART)
+    short = [
+        folder[len(walk.MISSING) :]
+        for folder, _ in rows
+        if folder.startswith(walk.MISSING)
+    ]
+    if not short:
+        _album_folders(request, key, library, rows)
+        return
+    entries: list[Entry] = []
+    for folder in short:
+        entries.extend(_missing_entries(store, key, library, folder, features))
+    _listing(request, entries, "songs")
 
 
 def _walk_parts(request: "Request", store: Store, key: str, library: str) -> None:
@@ -572,6 +596,85 @@ def _album_folders(
         ],
         "",
     )
+
+
+def _missing_entries(
+    store: Store,
+    key: str,
+    library: str,
+    folder: str,
+    features: Collection[str] = frozenset(),
+) -> list[Entry]:
+    """The songs of a music directory Kodi holds no row for, by Kodi's own
+    answer. The directory's complete listing follows in a scan of its own,
+    so what could not be read is listed as nothing."""
+    try:
+        rows = _rows_held(paths.music_dir(key, library, folder), ["file"])
+        entries = missing_songs(
+            store,
+            key,
+            library,
+            folder,
+            {row["file"] for row in rows},
+            features,
+        )
+    except Exception:
+        LOG.exception("songs Kodi lacks of music folder %s not listed", folder[-8:])
+        return []
+    LOG.debug("music folder %s: %d songs Kodi lacks", folder[-8:], len(entries))
+    return entries
+
+
+def missing_songs(
+    store: Store,
+    key: str,
+    library: str,
+    folder: str,
+    held: Collection[str],
+    features: Collection[str] = frozenset(),
+) -> list[Entry]:
+    """The songs of a music directory whose URL is not among ``held``.
+
+    A song Kodi has no row for takes the row of the same MusicBrainz track
+    on the same disc and track of the album (AddSong). That is right for a
+    file the server renamed, whose old row it is. Two songs of the directory
+    that are one recording would take the row from each other, so those are
+    left to its complete listing, where a held one keeps its own.
+    """
+    songs = store.records(kind="Audio", library=library, parent_id=folder)
+    album = _album_of(store, folder)
+    tags = {i: metadata.song_tags(r.item, album) for i, r in songs.items()}
+    recordings = Counter(_recording(t) for t in tags.values())
+    # Never a listing Kodi has hashed: it skips a directory whose hash it
+    # holds, and the same songs can be missing twice.
+    salt = time.time_ns()
+    entries: list[Entry] = []
+    for item_id, record in sorted(songs.items()):
+        url = paths.song_url(
+            key, library, folder, item_id, paths.container_of(record.item)
+        )
+        recording = _recording(tags[item_id])
+        if url in held or (recording and recordings[recording] > 1):
+            continue
+        entries.append((url, _song_row(record, album, salt, features), False))
+    return entries
+
+
+def _recording(tags: dict[str, Any]) -> Optional[tuple[int, int, str]]:
+    """What AddSong knows a song by on its album; None without a MusicBrainz
+    track, which leaves the file's name, and no two songs share that."""
+    if not tags["musicbrainztrackid"]:
+        return None
+    return tags["disc"], tags["track"], tags["musicbrainztrackid"]
+
+
+def _album_of(store: Store, folder: str) -> Optional[dict[str, Any]]:
+    """The album payload a music directory's songs take tags from; none for
+    an artist's singles."""
+    if folder.startswith(paths.SINGLES):
+        return None
+    found = store.records(kind="MusicAlbum", item_ids=[folder])
+    return found[folder].item if folder in found else None
 
 
 RETRY_DELAY = 5.0
@@ -657,10 +760,7 @@ def _song_entries(
 ) -> list[Entry]:
     began = time.monotonic()
     songs = store.records(kind="Audio", library=library, parent_id=folder)
-    album = None
-    if not folder.startswith(paths.SINGLES):
-        found = store.records(kind="MusicAlbum", item_ids=[folder])
-        album = found[folder].item if folder in found else None
+    album = _album_of(store, folder)
     LOG.debug(
         "music folder %s: %d songs read in %.2f s",
         folder[-8:],
@@ -673,44 +773,36 @@ def _song_entries(
         url = paths.song_url(
             key, library, folder, item_id, paths.container_of(record.item)
         )
-        try:
-            li = metadata.song_listitem(record.item, album, salt, features)
-        except Exception:
-            # One malformed payload must not cost the directory a song.
-            LOG.exception("song row reduced to its title: %s", item_id)
-            li = metadata.fallback_song_listitem(record.item)
-        entries.append((url, li, False))
+        entries.append((url, _song_row(record, album, salt, features), False))
     return entries
 
 
-def _known_entries(directory: str) -> list[Entry]:
-    """Kodi's own rows for the directory, proven complete, as a listing it
-    will keep: the tags are Kodi's readback, the ids and play counts survive
-    by file name, and the next pass finds the hash moved and lists the
-    directory properly. The paged total must equal the rows read, as
-    ``Readback._paged`` demands -- a partial array is a deletion with a
-    row left -- and anything else raises for the caller to wait on.
-    """
+def _song_row(
+    record: Record,
+    album: Optional[dict[str, Any]],
+    salt: int,
+    features: Collection[str],
+) -> xbmcgui.ListItem:
+    try:
+        return metadata.song_listitem(record.item, album, salt, features)
+    except Exception:
+        # One malformed payload must not cost the directory a song.
+        LOG.exception("song row reduced to its title: %s", record.item_id)
+        return metadata.fallback_song_listitem(record.item)
+
+
+def _rows_held(directory: str, properties: list[str]) -> list[dict[str, Any]]:
+    """Every song row Kodi holds for a directory, proven complete. The paged
+    total must equal the rows read, as ``Readback._paged`` demands -- a
+    partial array is a deletion with a row left -- and anything else raises
+    for the caller to settle."""
     rows: list[dict[str, Any]] = []
     total = None
     while True:
         reply = kodirpc.call(
             "AudioLibrary.GetSongs",
             {
-                "properties": [
-                    "file",
-                    "title",
-                    "artist",
-                    "albumartist",
-                    "album",
-                    "genre",
-                    "track",
-                    "disc",
-                    "duration",
-                    "year",
-                    "musicbrainztrackid",
-                    "musicbrainzalbumid",
-                ],
+                "properties": properties,
                 "filter": {
                     "field": "path",
                     "operator": "startswith",
@@ -735,10 +827,33 @@ def _known_entries(directory: str) -> list[Entry]:
             raise RuntimeError("partial readback of " + directory)
     if len(rows) != total:
         raise RuntimeError("partial readback of " + directory)
+    return [row for row in rows if (row.get("file") or "").startswith(directory)]
+
+
+def _known_entries(directory: str) -> list[Entry]:
+    """Kodi's own rows for the directory, proven complete, as a listing it
+    will keep: the tags are Kodi's readback, the ids and play counts survive
+    by file name, and the next pass finds the hash moved and lists the
+    directory properly."""
+    rows = _rows_held(
+        directory,
+        [
+            "file",
+            "title",
+            "artist",
+            "albumartist",
+            "album",
+            "genre",
+            "track",
+            "disc",
+            "duration",
+            "year",
+            "musicbrainztrackid",
+            "musicbrainzalbumid",
+        ],
+    )
     entries = []
     for row in rows:
-        if not row.get("file", "").startswith(directory):
-            continue
         li = xbmcgui.ListItem(row.get("title") or row.get("label", ""), offscreen=True)
         tag = li.getMusicInfoTag()
         tag.setMediaType("song")

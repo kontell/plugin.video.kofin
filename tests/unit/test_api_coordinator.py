@@ -721,6 +721,12 @@ def _loop(store, monkeypatch, ticks, prepare=lambda w: None, on_tick=None):
     tick = [0]
     ran = []
     monkeypatch.setattr(w, "flush_local", lambda: ran.append(tick[0]))
+
+    def stop_wait(seconds):
+        clock[0] += seconds
+        return False
+
+    w._stop_event = SimpleNamespace(is_set=lambda: False, wait=stop_wait)
     prepare(w)
 
     def wait(seconds):
@@ -755,6 +761,80 @@ def test_work_that_arrives_runs_the_stages_on_the_next_tick(store, monkeypatch, 
 
     _, ran = _loop(store, monkeypatch, ticks=20, on_tick=on_tick)
     assert ran == [0, 5]
+
+
+def test_a_pass_that_waits_for_its_retry_runs_no_stage_until_then(store, monkeypatch):
+    """An event ends the wait of the tick that failed, and the ticks after it
+    wait idle for the retry: what only a pass that ends well gets to is not
+    due before it. The service has bound no movie folder yet, which it does
+    with nothing pending."""
+    store.publish([movie()], library=LIB)
+    passes = []
+
+    def prepare(w):
+        waits = w._stop_event.wait
+
+        def reconcile(repair=False):
+            passes.append(len(passes))
+            raise RuntimeError("stuck")
+
+        def interrupted(seconds):
+            if len(passes) == 1 and w._queue.empty():
+                w.userdata([{"ItemId": "z", "Played": True}])
+            return waits(seconds)
+
+        w.native.reconcile = reconcile
+        w._stop_event.wait = interrupted
+        assert w._bindings_due == 0.0
+
+    w, ran = _loop(store, monkeypatch, ticks=9, prepare=prepare)
+    # Failed at 1000 s and waited a second of its five; the tick the event
+    # started, half a second on, ran the stages, and the retry came at 1005.
+    assert ran == [0, 1, 8]
+    assert len(passes) == 2
+
+
+def test_a_rebuilt_library_is_listed_once_its_rows_leave_though_the_pass_failed(
+    store, monkeypatch
+):
+    """Nothing is listed while its rows are leaving, so the ticks wait for
+    the pass; the pass that let them go can still fail on another item, and
+    the wait after that is not the listing's."""
+    from kofin.sync.backends.api import library
+
+    monkeypatch.setattr(library.state, "is_online", lambda: True)
+    store.publish([movie()], library=LIB)
+    store.remember("a", store.state("a").desired, 1, {}, "Movie")
+    store.publish([], library=LIB)
+    store.publish([movie("stuck")], library=LIB2)
+    passes, listed = [], []
+
+    def prepare(w):
+        waits = w._stop_event.wait
+        w._rebuilding.add(LIB)
+        w._full_due, w._catchup_due = True, 0.0
+
+        def reconcile(repair=False):
+            passes.append(library.time.monotonic())
+            if len(passes) == 2:
+                store.forget_many([("a", store.state("a").desired)])
+            raise RuntimeError("stuck")
+
+        def interrupted(seconds):
+            if w._queue.empty():
+                w.userdata([{"ItemId": "z", "Played": True}])
+            return waits(seconds)
+
+        w.native.reconcile = reconcile
+        w._stop_event.wait = interrupted
+        w.full_sync = lambda *a: listed.append(library.time.monotonic())
+
+    w, ran = _loop(store, monkeypatch, ticks=16, prepare=prepare)
+    # An event ends the second failure's wait after a second, and the pass is
+    # not due again before 1015 s.
+    assert passes == [1000.0, 1005.0]
+    assert listed == [1006.5]
+    assert not w._rebuilding and not w._full_due
 
 
 def test_a_settled_worker_catches_up_when_the_catch_up_is_due(store, monkeypatch):
@@ -1009,11 +1089,11 @@ def test_first_content_reloads_the_skin_once_per_kind_and_waits_for_playback(
     playing[0] = False
     w.flush_pending_reload()
     assert builtins == ["ReloadSkin()"]
-    w.apply(
-        SimpleNamespace(
-            reconcile=lambda repair=False: store.remember(SHOW, 1, 11, {}, "Series")
-        )
-    )
+
+    def import_show(repair=False):
+        store.remember(SHOW, 1, 11, {}, "Series")
+
+    w.apply(SimpleNamespace(reconcile=import_show))
     assert builtins == ["ReloadSkin()", "ReloadSkin()"]
     store.publish([movie(Overview="x")] + show_bundle(), library=LIB)
     w.apply(SimpleNamespace(reconcile=lambda repair=False: None))

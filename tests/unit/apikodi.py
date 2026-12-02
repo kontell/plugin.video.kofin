@@ -16,7 +16,10 @@ replaces that directory's songs with the listing, a song already on the path
 keeps its id, play count and last played, a new song's play count is zero
 whatever its tag says, albums and artists are derived from the songs' tags
 and vanish with their last song, no art is taken from a plugin listing, and
-a scan of a root walks every folder the root lists.
+a scan of a root walks every folder the root lists. Songs are numbered as
+SQLite numbers them without AUTOINCREMENT (Kodi 22), from the highest id left
+in the table, and one re-added under an id a song of the same scan was given
+is dropped.
 """
 
 import copy
@@ -25,7 +28,14 @@ from collections import OrderedDict
 from urllib.parse import parse_qs, urlsplit
 
 
-from kofin.sync.backends.api import capabilities, metadata, native, paths, provider
+from kofin.sync.backends.api import (
+    capabilities,
+    metadata,
+    native,
+    paths,
+    provider,
+    walk,
+)
 from kofin.sync.backends.api.kinds import FEATURE_FIELDS, NAMES
 
 SERVER = "http://fixture.invalid"
@@ -71,8 +81,14 @@ class Kodi:
         self.albums = {}
         self.artists = {}
         self.music_scanned = []
-        # Every album directory a music scan went into, in order.
+        # Every album directory a music scan went into, in order, and every
+        # one a part listed the missing songs of.
         self.music_folders = []
+        self.music_missing = []
+        # The songs a scan could not add: their id was taken.
+        self.dropped = []
+        # The paths whose id the running scan has in its cache (AddPath).
+        self.path_cache = set()
         self.holding = False
         # A directory whose listing the fake should take from here instead
         # of the store (a failed or foreign listing), or drop entirely.
@@ -499,16 +515,24 @@ class Kodi:
             self.holding = True
             return
         self.music_scanned.append(directory)
+        self.path_cache = set()
         assert location is not None and location.content == "music", directory
         if location.walk:
             # A part of the pass's plan: the scanner goes into each of the
             # directories it lists.
             assert location.part is not None, directory
+            missing = []
             for folder, _label in self.store.walk_part(
                 location.library, location.part, paths.MUSIC_PART
             ):
+                if folder.startswith(walk.MISSING):
+                    folder = folder[len(walk.MISSING) :]
+                    self.music_missing.append(folder)
+                    missing += self._missing(location.library, folder)
+                    continue
                 self.music_folders.append(folder)
                 self._scan_folder(location.library, folder)
+            self._file(missing, {})
         elif location.folder is None:
             for folder in self._root_folders(location.library):
                 self.music_folders.append(folder)
@@ -557,8 +581,22 @@ class Kodi:
             )
         return rows
 
+    def _missing(self, library, folder):
+        """The songs of a directory Kodi lacks, as a part lists them: nothing
+        is filed under what is scanned, so nothing is removed, and each goes
+        into the directory its URL names."""
+        held = {row["file"] for row in self.songs.values()}
+        listed = dict(self._listing(library, folder))
+        entries = provider.missing_songs(self.store, self.key, library, folder, held)
+        return [(url, listed[url]) for url, _, _ in entries]
+
     def _scan_folder(self, library, folder):
         directory = paths.music_dir(self.key, library, folder)
+        # RemoveSongsFromPath deletes the path's own row, and AddPath gives
+        # out a cached id whether or not its row is still there: every song
+        # of a directory scanned after one was added to it would be filed
+        # under a path that does not exist, in no listing.
+        assert directory not in self.path_cache, "songs filed under a lost path"
         listed = self._listing(library, folder)
         # The provider records a listing it hands over.
         self.store.note_listed(library, folder)
@@ -571,11 +609,59 @@ class Kodi:
         }
         for row in list(previous.values()):
             del self.songs[row["songid"]]
-        for url, tags in listed:
+        self._file(listed, previous)
+
+    @staticmethod
+    def _filing_order(listed):
+        """FileItemsToAlbums: the scanner sorts a listing by label; songs
+        with a MusicBrainz album id are filed in that order, album by album,
+        and the others after them by album name, disc and track."""
+        by_label = sorted(listed, key=lambda entry: entry[1]["title"].casefold())
+        albums = {}
+        loose = []
+        for entry in by_label:
+            mbid = entry[1]["musicbrainzalbumid"]
+            (albums.setdefault(mbid, []) if mbid else loose).append(entry)
+        loose.sort(key=lambda e: (e[1]["album"], e[1]["disc"], e[1]["track"]))
+        return [entry for found in albums.values() for entry in found] + loose
+
+    def _same_recording(self, url, tags, albumid):
+        """The row AddSong takes a song with no id of its own for."""
+        for row in self.songs.values():
+            if (row["albumid"], row["disc"], row["track"]) != (
+                albumid,
+                tags["disc"],
+                tags["track"],
+            ) or row["musicbrainztrackid"] != tags["musicbrainztrackid"]:
+                continue
+            if tags["musicbrainztrackid"] or (
+                row["title"] == tags["title"]
+                and row["file"].rpartition("/")[2] == url.rpartition("/")[2]
+            ):
+                return row
+        return None
+
+    def _file(self, listed, previous):
+        """AddAlbum and AddSong for a listing: a song of ``previous`` keeps
+        its id, and is dropped when another has been given it meanwhile; any
+        other takes the row of the same recording, or the id above the
+        highest left in the table."""
+        for url, tags in self._filing_order(listed):
             old = previous.get(url)
+            directory = url.rpartition("/")[0] + "/"
             album = self._album_row(tags, directory)
+            self.path_cache.add(directory)
+            taken = None
+            if old is None:
+                taken = self._same_recording(url, tags, album["albumid"])
+                songid = taken["songid"] if taken else max(self.songs, default=0) + 1
+            elif old["songid"] in self.songs:
+                self.dropped.append(url)
+                continue
+            else:
+                songid = old["songid"]
             row = {
-                "songid": old["songid"] if old else self._id(),
+                "songid": songid,
                 "file": url,
                 "label": tags["title"],
                 "title": tags["title"],
@@ -593,9 +679,9 @@ class Kodi:
                 # database's.
                 "playcount": old["playcount"] if old else 0,
                 "lastplayed": old["lastplayed"] if old else "",
-                "userrating": 0,
+                "userrating": old["userrating"] if old else 0,
             }
-            self.songs[row["songid"]] = row
+            self.songs[songid] = row
             for name in tags["artist"] or tags["albumartist"]:
                 self._artist_row(name)
             for name in tags["albumartist"]:
