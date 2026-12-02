@@ -4,6 +4,7 @@ v1.0.2
 - Songs added to an album no longer push other songs of it out of the Kodi library.
 - Quitting Kodi just after SyncPlay starts something no longer takes up to 45 seconds.
 - On Kodi with Python 3.12 or earlier, signing out, switching user or restarting the service no longer leaves Kofin stopped until Kodi restarts.
+- Kodi no longer freezes if an add-on is disabled or updated just as SyncPlay pauses or seeks.
 
 v1.0.1
 - Artwork is fetched at the size Kodi keeps it, with new 480p and 540p limits for weaker devices.

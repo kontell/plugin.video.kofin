@@ -112,7 +112,8 @@
 - On Kodi 23, Kodi's own "Mark as watched" and "Reset resume position" work in the Kofin add-on.
 - Songs added to an album no longer push other songs of it out of the Kodi library.
 - Quitting Kodi just after SyncPlay starts something no longer takes up to 45 seconds.
-- On Kodi with Python 3.12 or earlier, signing out, switching user or restarting the service no longer leaves Kofin stopped until Kodi restarts.</news>
+- On Kodi with Python 3.12 or earlier, signing out, switching user or restarting the service no longer leaves Kofin stopped until Kodi restarts.
+- Kodi no longer freezes if an add-on is disabled or updated just as SyncPlay pauses or seeks.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>
