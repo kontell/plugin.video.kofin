@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.kofin" name="Kofin" version="1.0.2" provider-name="kontell">
   <requires>
-    <import addon="xbmc.addon" version="21.90.802"/>
     <import addon="xbmc.python" version="3.1.0"/>
     <import addon="script.module.requests" version="2.22.0+matrix.1"/>
     <import addon="script.module.websocket" version="1.6.4"/>
