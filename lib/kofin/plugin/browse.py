@@ -627,7 +627,7 @@ def structural_row(
 ) -> tuple[str, xbmcgui.ListItem, bool]:
     """One row that stands for a place to go rather than a piece of media:
     a label, stock art on both keys (:func:`structural_art`), a plugin URL."""
-    li = xbmcgui.ListItem(label)
+    li = xbmcgui.ListItem(label, offscreen=True)
     li.setArt(structural_art(icon))
     return plugin_url(params), li, folder
 

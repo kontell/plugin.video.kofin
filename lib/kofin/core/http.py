@@ -74,6 +74,12 @@ class HttpError(JellyfinError):
         self.status = status
 
 
+def _sleep(seconds: float) -> bool:
+    """A backoff with nothing to wake it: all of it, then the abort check."""
+    time.sleep(seconds)
+    return False
+
+
 def run_ladder(
     method: str,
     url: str,
@@ -81,13 +87,16 @@ def run_ladder(
     attempt: Callable[[], Any],
     transport_errors: tuple[type[BaseException], ...],
     abort: Callable[[], bool] | None = None,
+    pause: Callable[[float], bool] | None = None,
 ) -> Any:
     """The one retry ladder both transports ride: backoff, the abort check
     between attempts, the per-request log line, and the status taxonomy.
 
     Abort is checked between attempts because Kodi will not finalise a
-    script while a thread it started is alive.
+    script while a thread it started is alive. ``pause`` waits out a backoff
+    and answers True to give up; without one the backoff is a plain sleep.
     """
+    wait = pause or _sleep
     last_error: BaseException | None = None
     for attempt_index in range(retries + 1):
         if attempt_index:
@@ -96,9 +105,10 @@ def run_ladder(
                     "%s %s: abandoned while stopping (%s)" % (method, url, last_error)
                 )
             delay = BACKOFF_BASE_SECONDS * (2 ** (attempt_index - 1))
-            time.sleep(delay + random.uniform(0, delay / 2))
-            # sleep() cannot see the flag; check again.
-            if abort is not None and abort():
+            # A sleep cannot see the flag, so it is read again after one.
+            if wait(delay + random.uniform(0, delay / 2)) or (
+                abort is not None and abort()
+            ):
                 raise Abandoned(
                     "%s %s: abandoned while stopping (%s)" % (method, url, last_error)
                 )
@@ -272,11 +282,15 @@ class Http:
         self,
         abort: Callable[[], bool] | None = None,
         user_agent: str = "",
+        pause: Callable[[float], bool] | None = None,
     ) -> None:
         # Asked between retries: True means give up rather than replay. Passed
         # in rather than read here so this module keeps its no-Kodi-imports
         # property; the service wires its stop flag in (service/main.py).
         self._abort = abort
+        # What waits out a backoff (run_ladder); the service's ends when it
+        # stops.
+        self._pause = pause
         # settings.user_agent(), passed in for the same reason. Empty leaves
         # the library's own.
         self._user_agent = user_agent
@@ -344,6 +358,7 @@ class Http:
                 requests.exceptions.ContentDecodingError,
             ),
             abort=self._abort,
+            pause=self._pause,
         )
         return response
 

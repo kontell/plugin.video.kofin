@@ -578,7 +578,7 @@ def offline_answer(request: Request, item_id: str, from_library: bool = False) -
                 None,
             )
             return True
-        listitem = xbmcgui.ListItem(path=path)
+        listitem = xbmcgui.ListItem(path=path, offscreen=True)
         listitem.setContentLookup(False)
         dbid = request.params.get("dbid", "")
         if dbid.isdigit():

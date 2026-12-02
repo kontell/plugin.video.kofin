@@ -1582,6 +1582,7 @@ def test_offline_plays_an_item_that_is_downloaded(offline_env, monkeypatch):
     class RecordingListItem:
         def __init__(self, path="", **kwargs):
             built["path"] = path
+            built["offscreen"] = kwargs.get("offscreen", False)
 
         def setContentLookup(self, value):
             pass
@@ -1602,6 +1603,8 @@ def test_offline_plays_an_item_that_is_downloaded(offline_env, monkeypatch):
 
     assert resolved == [True]
     assert built["path"].endswith("Movies/M (2019)/m.mkv")
+    # Made offscreen: on any other item each setter waits for Kodi's GUI.
+    assert built["offscreen"] is True
 
 
 def test_offline_a_synced_download_is_claimed(offline_env, monkeypatch):
