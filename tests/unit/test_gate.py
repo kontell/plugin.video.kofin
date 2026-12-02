@@ -180,7 +180,7 @@ def _run_default(monkeypatch, argv, handler):
     put the script's path there.)"""
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(router, "_resolve", lambda mode: handler)
-    path = str(ROOT / "default.py")
+    path = str(ROOT / "lib" / "default.py")
     namespace = {"__file__": path}
     with open(path, encoding="utf-8") as source:
         exec(compile(source.read(), path, "exec"), namespace)
@@ -239,7 +239,7 @@ def test_a_request_turned_away_has_imported_none_of_the_rest_of_kofin():
         "assert len(store) == 2, store\n"
         "loaded = sorted(m for m in sys.modules if m.startswith('kofin'))\n"
         "assert loaded == ['kofin', 'kofin.plugin', 'kofin.plugin.gate'], loaded\n"
-    ) % (str(ROOT / "lib"), str(ROOT / "default.py"))
+    ) % (str(ROOT / "lib"), str(ROOT / "lib" / "default.py"))
     subprocess.check_call([sys.executable, "-c", code])
 
 

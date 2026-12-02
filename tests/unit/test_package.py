@@ -43,7 +43,7 @@ def test_zip_and_development_install_have_identical_contents(tmp_path):
     }
     assert {"libraryNodes", "libraryStatus", "fullUpdateInterval"} <= settings_ids
     assert not {"syncMusicPlaylists", "syncStatus", "syncedLibraries"} & settings_ids
-    entries = {"context_playlist.py", "context_download_playlist.py"}
+    entries = {"lib/context_playlist.py", "lib/context_download_playlist.py"}
     assert entries <= set(contents)
     assert entries <= {
         item.get("library")

@@ -1514,6 +1514,45 @@ def test_a_replay_longer_than_the_settle_registers_at_once(monkeypatch):
 # --- teardown must end, and must not lie about it ----------------------------
 
 
+def test_a_transport_backoff_ends_when_the_teardown_starts(monkeypatch):
+    """A retry's backoff held a stopping service for the rest of it, up to
+    three seconds; the pause wakes on the generation's Event."""
+    service = Service()
+    monkeypatch.setattr(service, "abortRequested", lambda: False)
+    threading.Timer(0.2, service._stopping.set).start()
+
+    began = time.monotonic()
+    assert service._pause_transport(5.0) is True
+    assert time.monotonic() - began < 1.0
+
+
+def test_a_transport_backoff_ends_when_kodi_stops_the_script(monkeypatch):
+    """Kodi's stop sets no Event: the run loop reads the flag and only then
+    starts the teardown, so the pause reads the flag itself."""
+    service = Service()
+    stopped = threading.Event()
+    monkeypatch.setattr(service, "abortRequested", stopped.is_set)
+    threading.Timer(0.2, stopped.set).start()
+
+    began = time.monotonic()
+    assert service._pause_transport(5.0) is True
+    assert time.monotonic() - began < 1.0
+
+
+def test_a_transport_backoff_with_no_stop_lasts_its_time(monkeypatch):
+    service = Service()
+    monkeypatch.setattr(service, "abortRequested", lambda: False)
+
+    began = time.monotonic()
+    assert service._pause_transport(0.3) is False
+    assert 0.3 <= time.monotonic() - began < 1.0
+
+
+def test_the_service_transports_wait_out_a_backoff_with_its_pause():
+    service = Service()
+    assert service.http._pause == service._pause_transport
+
+
 def test_the_teardown_gives_up_on_a_stuck_library(monkeypatch):
     """Waiting on abortRequested alone never ends on an addon bounce — that
     flag means Kodi is shutting down. The wait has to have a deadline."""
