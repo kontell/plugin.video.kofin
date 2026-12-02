@@ -23,6 +23,8 @@ RECONNECT_SECONDS = 10
 # Between attempts once the server has refused the session: the token is
 # what fails, and only a new login changes it.
 REJECTED_RETRY_SECONDS = 300
+# How often the wait between attempts reads the stop flag.
+STOP_POLL_SECONDS = 0.25
 # The half-open verdict: a healthy socket never goes this long without an
 # inbound frame, because the server echoes every KeepAlive _KeepAlive sends
 # (and pushes ForceKeepAlive on its own). Two missed echoes plus grace.
@@ -163,18 +165,36 @@ class WSClient(threading.Thread):
                 # Reconnection is this loop's job and it cannot do it from
                 # inside a traceback.
                 LOG.exception("websocket attempt failed")
-            # A Monitor for this wait only. Kodi queues a callback per
-            # announcement for every Monitor object alive, in one queue for
-            # the whole process, and only the thread that made the object can
-            # take its callbacks off it -- which it does inside waitForAbort
-            # and nowhere else. This thread sits in run_forever for as long as
-            # the socket is up, and every Python thread in Kodi walks that
-            # queue on each of its own waits
-            # (RetardedAsyncCallbackHandler::makePendingCalls).
             wait = REJECTED_RETRY_SECONDS if self.rejected else RECONNECT_SECONDS
-            if self._stopping or xbmc.Monitor().waitForAbort(wait):
+            if self._stopping or self._wait_between_attempts(wait):
                 break
         LOG.debug("websocket thread exit")
+
+    def _wait_between_attempts(self, seconds: float) -> bool:
+        """Wait ``seconds`` before the next attempt; True once Kodi aborts the
+        script or stop() is called.
+
+        A Monitor for this wait only. Kodi queues a callback per announcement
+        for every Monitor object alive, in one queue for the whole process, and
+        only the thread that made the object can take its callbacks off it --
+        which it does inside waitForAbort and nowhere else. This thread sits in
+        run_forever for as long as the socket is up, and every Python thread in
+        Kodi walks that queue on each of its own waits
+        (RetardedAsyncCallbackHandler::makePendingCalls).
+
+        Nothing but Kodi's abort ends a waitForAbort early, so the wait goes in
+        slices of STOP_POLL_SECONDS with the stop flag read between them. No
+        slice is zero, which waitForAbort reads as no limit.
+        """
+        monitor = xbmc.Monitor()
+        deadline = time.monotonic() + seconds
+        while not self._stopping:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if monitor.waitForAbort(min(left, STOP_POLL_SECONDS)):
+                return True
+        return True
 
     def _build_app(self) -> "websocket.WebSocketApp":
         return NoRedirectApp(

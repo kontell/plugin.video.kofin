@@ -12,6 +12,7 @@ import hashlib
 import re
 import socket
 import threading
+import time
 
 import pytest
 
@@ -173,15 +174,18 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
 
     alive = weakref.WeakSet()
     during_the_socket = []
+    made = []
     waits = []
 
     class Monitor:
         def __init__(self):
             alive.add(self)
+            made.append(id(self))
 
         def waitForAbort(self, seconds):
             waits.append(seconds)
-            return len(waits) >= 2
+            time.sleep(seconds)
+            return len(made) >= 2
 
     class FakeApp:
         def __init__(self, *args, **kwargs):
@@ -196,6 +200,7 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
     monkeypatch.setattr(ws_module, "NoRedirectApp", FakeApp)
     monkeypatch.setattr(ws_module.websocket, "setdefaulttimeout", lambda seconds: None)
     monkeypatch.setattr(ws_module.xbmc, "Monitor", Monitor)
+    monkeypatch.setattr(ws_module, "RECONNECT_SECONDS", 0.05)
 
     client = WSClient(
         "http://s:8096",
@@ -205,8 +210,58 @@ def test_no_monitor_is_alive_while_the_socket_runs(monkeypatch):
     )
     client.run()
 
-    assert waits == [ws_module.RECONNECT_SECONDS] * 2
+    assert len(made) == 2  # one for each wait
     assert during_the_socket == [0, 0]
+    assert all(0 < seconds <= ws_module.STOP_POLL_SECONDS for seconds in waits)
+
+
+def test_stop_ends_the_wait_between_attempts(monkeypatch):
+    """Nothing but Kodi's abort ends a waitForAbort early, so the wait goes in
+    slices and stop() ends it within one, not after the wait's 10 s or the
+    5 minutes after a refused session."""
+    from kofin.core import ws as ws_module
+
+    slices = []
+    waiting = threading.Event()
+
+    class Monitor:
+        def waitForAbort(self, seconds):
+            slices.append(seconds)
+            waiting.set()
+            time.sleep(min(seconds, 2.0))
+            return False
+
+    class FailedAttempt:
+        def __init__(self, *args, **kwargs):
+            self.sock = None
+
+        def run_forever(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ws_module, "NoRedirectApp", FailedAttempt)
+    monkeypatch.setattr(ws_module.websocket, "setdefaulttimeout", lambda seconds: None)
+    monkeypatch.setattr(ws_module.xbmc, "Monitor", Monitor)
+
+    client = WSClient(
+        "http://s:8096",
+        "auth",
+        on_event=lambda message_type, data: None,
+        on_connected=lambda: None,
+    )
+    client.rejected = True
+    client.start()
+    assert waiting.wait(5)
+
+    began = time.monotonic()
+    client.stop()
+    took = time.monotonic() - began
+
+    assert not client.is_alive()
+    assert took < 1.0
+    assert all(0 < seconds <= ws_module.STOP_POLL_SECONDS for seconds in slices)
 
 
 class _OneUpgrade:
@@ -620,6 +675,7 @@ def test_each_attempt_builds_a_fresh_app(monkeypatch):
 
     monkeypatch.setattr(ws_mod, "NoRedirectApp", FakeApp)
     monkeypatch.setattr("xbmc.Monitor.waitForAbort", lambda self, seconds=0: False)
+    monkeypatch.setattr(ws_mod, "RECONNECT_SECONDS", 0.01)
 
     client = WSClient(
         "http://server:8096",
