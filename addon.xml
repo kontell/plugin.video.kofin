@@ -110,7 +110,8 @@
     <news>v1.0.2
 - A long sync no longer undoes watched marks changed elsewhere in the meantime.
 - On Kodi 23, Kodi's own "Mark as watched" and "Reset resume position" work in the Kofin add-on.
-- Songs added to an album no longer push other songs of it out of the Kodi library.</news>
+- Songs added to an album no longer push other songs of it out of the Kodi library.
+- Quitting Kodi just after SyncPlay starts something no longer takes up to 45 seconds.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>
