@@ -84,7 +84,7 @@ SEEK_REPAUSE_WINDOW_MS = 600.0
 # clock actually advances -- until it demonstrably took effect.
 UNPAUSE_RETRY_WINDOW_MS = 4000.0  # keep trying this long before giving up
 UNPAUSE_NUDGE_INTERVAL_MS = 600.0  # min gap between pause-toggle nudges
-UNPAUSE_VERIFY_STEP_MS = 300  # clock sample spacing (xbmc.sleep, int ms)
+UNPAUSE_VERIFY_STEP_MS = 300  # clock sample spacing
 SEEK_SETTLE_TIMEOUT = 3.0  # give up waiting for a seek to land after this
 # A group Unpause asks for playing explicitly and then confirms the clock
 # moved, because the failure to start is silent otherwise: the member simply
@@ -92,7 +92,7 @@ SEEK_SETTLE_TIMEOUT = 3.0  # give up waiting for a seek to land after this
 RESUME_VERIFY_S = 1.5  # keep asking for playing this long
 # Poll cadence, separate from RESUME_REASK_MS: each check's wait is added
 # lateness.
-RESUME_VERIFY_STEP_MS = 50  # clock sample spacing (xbmc.sleep, int ms)
+RESUME_VERIFY_STEP_MS = 50  # clock sample spacing
 # The re-ask undoes the pre-resume align's re-pause, which can land after the
 # resume, so the interval is the recovery time.
 RESUME_REASK_MS = 600  # how often to re-issue the play request while waiting
@@ -317,9 +317,8 @@ def is_stale_version(version: Optional[int], highest_seen: Optional[int]) -> boo
 
 
 def later(seconds: float, func: Callable[..., Any], *args: Any) -> threading.Timer:
-    """A fire-and-forget daemon Timer — the one spelling of the
-    schedule-and-move-on blocks. Returns the timer for the one caller that
-    stores it (the command scheduler)."""
+    """A started daemon Timer. SyncPlayManager.later is its one caller, and
+    keeps the timer for halt() to cancel."""
     timer = threading.Timer(seconds, func, args=args)
     timer.daemon = True
     timer.start()

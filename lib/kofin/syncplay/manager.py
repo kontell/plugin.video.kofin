@@ -53,6 +53,11 @@ class SyncPlayManager:
     ) -> None:
         self.api = api
         self.player = player
+        # Set by halt(): every wait SyncPlay makes ends on it.
+        self.halted = threading.Event()
+        # The timers later() started, for halt() to cancel.
+        self._timers: set[threading.Timer] = set()
+        self._timers_lock = threading.Lock()
         # The provider seam: how a queue item id becomes a playing stream,
         # and how a Kodi library id maps back to one. The service injects the
         # registry.
@@ -131,7 +136,36 @@ class SyncPlayManager:
     # Plumbing
     # ------------------------------------------------------------------
 
+    def later(
+        self, seconds: float, func: Callable[..., Any], *args: Any
+    ) -> Optional[threading.Timer]:
+        """Run ``func`` after ``seconds`` on a timer that ends with the manager.
+
+        Kodi lets a script end only once every thread it started has ended,
+        daemon threads included, and its quit waits for the script with no
+        limit, so a timer still counting down would hold Kodi's exit until it
+        fired. halt() cancels every timer, and none starts after it.
+        """
+        with self._timers_lock:
+            if self.halted.is_set():
+                return None
+            self._timers = {timer for timer in self._timers if timer.is_alive()}
+            timer = utils.later(seconds, func, *args)
+            if timer is not None:
+                self._timers.add(timer)
+            return timer
+
+    def halt(self) -> None:
+        """End every wait: the timers, and the waits SyncPlay's commands make.
+        stop() halts the manager first."""
+        self.halted.set()
+        with self._timers_lock:
+            timers, self._timers = self._timers, set()
+        for timer in timers:
+            timer.cancel()
+
     def stop(self, leave: bool = True) -> None:
+        self.halt()
         # The leave is a courtesy to the group, not something teardown waits
         # on: this runs inside Service.stop, which Kodi gives five seconds.
         # Skipped when the service knows the server is away, and when the
@@ -634,7 +668,7 @@ class SyncPlayManager:
             except Exception:
                 pass
 
-        utils.later(10, self._post, check)
+        self.later(10, self._post, check)
 
     # ------------------------------------------------------------------
     # WebSocket message handling (dispatcher thread)
@@ -1046,7 +1080,7 @@ class SyncPlayManager:
                     LOG.debug("No snapshot pushed after reconnect, requesting one")
                     self._request_snapshot()
 
-            utils.later(5, self._post, check)
+            self.later(5, self._post, check)
         else:
             self._kicked_probe()
 
@@ -1347,7 +1381,7 @@ class SyncPlayManager:
             if self.phase == Phase.LOADING and self._load_generation == generation:
                 self._load_failed("no playback within 45s")
 
-        utils.later(45, self._post, check)
+        self.later(45, self._post, check)
         self.publish_session_state()
 
     def _load_failed(self, reason: Union[str, Exception]) -> None:

@@ -124,7 +124,7 @@ class PlaybackController:
             return
 
         with self._timer_lock:
-            self._timer = utils.later(delay, self._execute, command)
+            self._timer = self.manager.later(delay, self._execute, command)
 
         # With the timer armed, use the scheduling lead to line the player up
         # on the start position, so the fire instant starts from exactly the
@@ -321,7 +321,10 @@ class PlaybackController:
                 resumed = self._resume_with_retries()
 
                 if not resumed:
-                    LOG.warning("Unpause did not take effect; leaving it to a resync")
+                    if not self.manager.halted.is_set():
+                        LOG.warning(
+                            "Unpause did not take effect; leaving it to a resync"
+                        )
                     return
 
                 behind_ms = target_ms - self._position_ms()
@@ -471,7 +474,8 @@ class PlaybackController:
                 last_nudge = now
                 frozen_reads = 0
 
-            xbmc.sleep(utils.UNPAUSE_VERIFY_STEP_MS)
+            if self._rest(utils.UNPAUSE_VERIFY_STEP_MS):
+                return False
 
         LOG.warning(
             "[ syncplay/unpause ] gave up after %d nudge(s), %.0f ms",
@@ -503,7 +507,8 @@ class PlaybackController:
                 attempts += 1
 
             before = self._position_ms()
-            xbmc.sleep(utils.RESUME_VERIFY_STEP_MS)
+            if self._rest(utils.RESUME_VERIFY_STEP_MS):
+                return False
 
             if self._position_ms() > before + 20:
                 LOG.debug(
@@ -869,6 +874,11 @@ class PlaybackController:
 
         return max(0.0, (total - played) * 1000.0)
 
+    def _rest(self, ms: float) -> bool:
+        """The wait between two reads of the player; True, and at once, when
+        SyncPlay halts."""
+        return self.manager.halted.wait(ms / 1000.0)
+
     def _position_ms(self) -> float:
         """The playing position on the group's clock: the player clock, or
         for a live item the live clock (``LiveClock.source_offset_ms``) placed
@@ -961,7 +971,8 @@ class PlaybackController:
                     return now, position
 
             previous = position
-            xbmc.sleep(50)
+            if self._rest(50):
+                return None
 
         return None
 
@@ -994,7 +1005,8 @@ class PlaybackController:
 
         # Give the async seek a beat before polling, or a nearby
         # pre-seek position would satisfy the check immediately.
-        xbmc.sleep(150)
+        if self._rest(150):
+            return
         deadline = started + utils.SEEK_SETTLE_TIMEOUT * 1000
 
         landed = False
@@ -1004,7 +1016,8 @@ class PlaybackController:
                 landed = True
                 break
 
-            xbmc.sleep(100)
+            if self._rest(100):
+                return
 
         if landed and not was_paused:
             # Only a seek issued while playing is measured: a paused player's
@@ -1036,4 +1049,5 @@ class PlaybackController:
                 if utils.local_ms() >= watch_until:
                     break
 
-                xbmc.sleep(50)
+                if self._rest(50):
+                    break

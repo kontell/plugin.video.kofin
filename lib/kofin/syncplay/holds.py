@@ -81,7 +81,7 @@ class LocalStarts:
             LOG.warning("Held start was never adopted; releasing the hold")
             self.release()
 
-        utils.later(utils.HOLD_RELEASE_TIMEOUT, self.manager._post, check)
+        self.manager.later(utils.HOLD_RELEASE_TIMEOUT, self.manager._post, check)
 
     def _done(self, reason: str) -> None:
         """How long a boundary hold lasted, and what ended it."""
@@ -160,7 +160,7 @@ class LocalStarts:
                 self._give_back()
                 return
 
-            utils.later(
+            manager.later(
                 utils.FORWARD_RETRY_INTERVAL,
                 manager._post,
                 self.forward,
@@ -419,7 +419,8 @@ class LocalStarts:
             if not manager.in_group() or self._superseded():
                 return
 
-            time.sleep(utils.STOP_PROMPT_POLL)
+            if manager.halted.wait(utils.STOP_PROMPT_POLL):
+                return
 
         if not manager.in_group() or self._superseded():
             return

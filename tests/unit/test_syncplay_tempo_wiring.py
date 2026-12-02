@@ -378,14 +378,16 @@ class HoldingPlayer:
 
 
 def _seek_with(player, monkeypatch):
-    import time as _time
+    import threading
 
     from kofin.syncplay.playback import PlaybackController
     from tests.unit.test_syncplay_playback import FakeManager
 
-    controller = PlaybackController(FakeManager(player), player)
+    manager_ = FakeManager(player)
+    # Waits that take their time, so the clock restarts between the polls.
+    manager_.halted = threading.Event()
+    controller = PlaybackController(manager_, player)
     controller.tempo = SchedulerSpy()
-    monkeypatch.setattr("xbmc.sleep", lambda ms: _time.sleep(ms / 1000.0))
     monkeypatch.setattr(
         "kofin.syncplay.playback.xbmc.getCondVisibility", lambda c: False
     )
