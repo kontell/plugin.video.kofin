@@ -3,7 +3,7 @@
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from queue import Queue
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
@@ -36,6 +36,11 @@ LOG = Logger(__name__)
 Posted = Optional[tuple[Union[Callable[..., Any], str], Any]]
 
 
+def _no_modal(kind: str) -> AbstractContextManager[None]:
+    """A dialog nothing closes: a manager the service did not build."""
+    return nullcontext()
+
+
 class SyncPlayManager:
     """SyncPlay group membership and state mirror (SYNCPLAY.md §5, §6, §9).
 
@@ -50,10 +55,15 @@ class SyncPlayManager:
         api: Optional[SyncPlayApi],
         player: "Player",
         providers: Optional[ProviderRegistry] = None,
+        modal: Callable[[str], AbstractContextManager[None]] = _no_modal,
     ) -> None:
         self.api = api
         self.player = player
-        # Set by halt(): every wait SyncPlay makes ends on it.
+        # The service's dialog bookkeeping (Service.modal): its teardown closes
+        # a dialog opened through it.
+        self.modal = modal
+        # Set by halt(). Every wait SyncPlay makes ends on it, and a dialog's
+        # answer read after it is the dialog being closed, not the viewer.
         self.halted = threading.Event()
         # The timers later() started, for halt() to cancel.
         self._timers: set[threading.Timer] = set()
@@ -157,7 +167,11 @@ class SyncPlayManager:
 
     def halt(self) -> None:
         """End every wait: the timers, and the waits SyncPlay's commands make.
-        stop() halts the manager first."""
+
+        The service halts the manager before it closes the dialogs it opened,
+        so that an answer read after this is the dialog closing; stop() halts
+        it as well.
+        """
         self.halted.set()
         with self._timers_lock:
             timers, self._timers = self._timers, set()

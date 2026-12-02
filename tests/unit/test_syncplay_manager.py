@@ -4,6 +4,7 @@ client requirements of SYNCPLAY.md (§2 negotiation, §5.1 command gating,
 lifecycle), plus the kicked probe, the group flag and the Hello transport."""
 
 import threading
+from contextlib import contextmanager
 
 import pytest
 
@@ -2038,6 +2039,38 @@ class TestStoppedPrompt:
 
         self._prompt(manager, monkeypatch, 0, on_select=answer)
 
+        assert manager._api.named("syncplay_stop") == []
+        assert manager.in_group()
+
+    def test_the_prompt_opens_through_the_service_modal(self, manager, monkeypatch):
+        """So that the service's teardown closes it."""
+        opened = []
+
+        @contextmanager
+        def modal(kind):
+            opened.append(kind)
+            yield
+
+        manager.modal = modal
+        join(manager)
+
+        self._prompt(manager, monkeypatch, 0)
+
+        assert opened == ["selectdialog"]
+
+    def test_an_answer_after_halt_is_the_dialog_closing(self, manager, monkeypatch):
+        """The service halts SyncPlay and then closes the prompt, which answers
+        as if dismissed: that must not make this member a spectator."""
+        join(manager)
+
+        def closed():
+            manager.halt()
+            return -1
+
+        self._prompt(manager, monkeypatch, -1, on_select=closed)
+
+        assert manager.ignore_wait is False
+        assert manager._api.named("syncplay_set_ignore_wait") == []
         assert manager._api.named("syncplay_stop") == []
         assert manager.in_group()
 

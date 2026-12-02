@@ -524,6 +524,9 @@ class RecordingSyncPlay:
     def on_notification(self, message_type, data):
         self.events.append((message_type, data))
 
+    def halt(self):
+        self.events.append("halt")
+
     def stop(self, leave=True):
         self.stopped = True
 
@@ -756,6 +759,31 @@ def test_shutdown_stops_syncplay():
     assert manager.stopped is True
     assert service.syncplay is None
     assert service.player.syncplay is None
+
+
+def test_shutdown_halts_syncplay_before_it_closes_the_dialogs(monkeypatch):
+    """A SyncPlay dialog the teardown closes answers as if dismissed; halted
+    first, SyncPlay reads that answer as the close and acts on nothing."""
+    service = Service()
+    manager = RecordingSyncPlay()
+    service.syncplay = manager
+    monkeypatch.setattr(
+        service, "_close_dialogs", lambda: manager.events.append("close dialogs")
+    )
+    service._shutdown()
+    assert manager.events[:2] == ["halt", "close dialogs"]
+    assert manager.stopped is True
+
+
+def test_the_syncplay_manager_opens_its_dialogs_through_the_service():
+    FakeAddon.store["syncPlayEnabled"] = "true"
+    service = Service()
+    service._start_syncplay()
+    try:
+        assert service.syncplay is not None
+        assert service.syncplay.modal == service.modal  # type: ignore[attr-defined]
+    finally:
+        service._stop_syncplay()
 
 
 # --- connection notifications ------------------------------------------------

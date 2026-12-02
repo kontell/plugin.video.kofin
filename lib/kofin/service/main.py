@@ -661,7 +661,10 @@ class Service(xbmc.Monitor):
             from kofin.syncplay.providers import jellyfin_registry
 
             manager = SyncPlayManager(
-                self.api, self.player, providers=jellyfin_registry(self.api)
+                self.api,
+                self.player,
+                providers=jellyfin_registry(self.api),
+                modal=self.modal,
             )
             self.syncplay = manager
             handed = state.syncplay_group()
@@ -1364,6 +1367,10 @@ class Service(xbmc.Monitor):
         # retries, and what every start method and dialog worker reads: no
         # work starts once it is set.
         self._stopping.set()
+        # Halted before its dialogs close, SyncPlay reads what they answer as
+        # the close (SyncPlayManager.halt).
+        if self.syncplay is not None:
+            self.syncplay.halt()
         self._close_dialogs()
         self._stop_syncplay()
         # The websocket goes down before the library, not after: every event

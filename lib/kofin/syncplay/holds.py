@@ -425,14 +425,19 @@ class LocalStarts:
         if not manager.in_group() or self._superseded():
             return
 
-        selection = xbmcgui.Dialog().select(
-            settings.localized(30568),
-            [
-                settings.localized(30584),
-                settings.localized(30580),
-                settings.localized(30562),
-            ],
-        )
+        with manager.modal("selectdialog"):
+            selection = xbmcgui.Dialog().select(
+                settings.localized(30568),
+                [
+                    settings.localized(30584),
+                    settings.localized(30580),
+                    settings.localized(30562),
+                ],
+            )
+
+        if manager.halted.is_set():
+            # The service closed the dialog as it stopped.
+            return
 
         if selection == 2:
             manager.leave_group()
