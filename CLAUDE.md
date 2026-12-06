@@ -131,6 +131,15 @@ What remains is kofin's own:
   `Name (2).m3u8` and ping-pong; recomputing the stem when the base name is not yet
   reserved renames `Name (2).m3u8` onto whoever owns `Name.m3u8`. `apply_one` and
   `reconcile` both go through `assign_playlist_filename`.
+- **Playlists follow the server between enumerations** (`Library.playlists_pass`). The
+  change feed carries no playlist, so every catch-up is followed by one listing of the
+  playlists (`check_playlists`), and a playlist whose Etag still holds is not read: the
+  Etag is its save date, which every add, removal, move and rename moves. The websocket
+  names a playlist on each save; one this Kodi holds a file of or is subscribed to is
+  written by the playlists stage and asks no catch-up, and a new one asks the catch-up
+  whose check finds it. The stage waits while the pass settles (`_pass_settling`): the
+  songs a playlist names are often new in the same change. A playlist leaves Kodi only
+  on the server's 404 for it, never for being left out of a listing.
 - Reference checksums have exactly one spelling: `policy.reference_checksum`. Never inline
   `"|plugin"`; the playlist state compares through it, and two comparators once agreed with
   each other while both being wrong.

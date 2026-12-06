@@ -763,6 +763,36 @@ def test_work_that_arrives_runs_the_stages_on_the_next_tick(store, monkeypatch, 
     assert ran == [0, 5]
 
 
+def test_a_playlist_the_websocket_names_runs_one_tick_and_no_catch_up(
+    store, monkeypatch
+):
+    """An event naming a playlist this Kodi holds runs the stages once: the
+    playlists stage writes it, and the thread waits idle again."""
+    from kofin.sync.backends.api import library
+
+    applied = []
+
+    def prepare(w):
+        monkeypatch.setattr(library.api_playlists, "kept", lambda: {"pl"})
+        monkeypatch.setattr(
+            library.api_playlists, "apply", lambda api, s, i: applied.append(i)
+        )
+        monkeypatch.setattr(w, "reconcile_subscriptions", lambda i="": None)
+
+        def catch_up():
+            raise AssertionError("a playlist this Kodi holds asks no catch-up")
+
+        w.catch_up = catch_up
+
+    def on_tick(tick, w):
+        if tick == 5:
+            w.updated(["pl"])
+
+    _, ran = _loop(store, monkeypatch, ticks=20, prepare=prepare, on_tick=on_tick)
+    assert ran == [0, 5]
+    assert applied == ["pl"]
+
+
 def test_a_pass_that_waits_for_its_retry_runs_no_stage_until_then(store, monkeypatch):
     """An event ends the wait of the tick that failed, and the ticks after it
     wait idle for the retry: what only a pass that ends well gets to is not

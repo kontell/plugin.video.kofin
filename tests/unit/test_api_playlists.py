@@ -594,3 +594,176 @@ def test_a_playlist_the_server_answers_404_for_leaves_kodi(
     with private.Database() as db:
         assert kofindb.JellyfinDatabase(db.cursor).get_playlist_states() == []
     assert api_playlists.kept() == set()
+
+
+def _following(store, backend, tmp_path, monkeypatch, subscribed=""):
+    """A library thread over a synced music library with two songs filed,
+    one playlist on the server, and the playlist folders under tmp_path."""
+    from kofin.sync import playlists
+    from kofin.sync.backends.api import library
+    from tests.unit.apifixtures import Server, worker
+
+    backend.setup()
+    store.publish(album_bundle(songs=2), library=LIB2)
+    backend.reconcile()
+    w = worker(store, Server({LIB2: []}), [LIB2], monkeypatch)
+    synced(store, (LIB2, "music"))
+    monkeypatch.setattr(library.private, "get_sync", lambda: {"Whitelist": [LIB2]})
+    monkeypatch.setattr(api_playlists, "wanted", lambda: True)
+    monkeypatch.setattr(
+        playlists, "managed_dir", lambda root=None: root or str(tmp_path / "music")
+    )
+    monkeypatch.setattr(playlists, "managed_video_dir", lambda: str(tmp_path / "video"))
+    answers = {"deviceId": "device", "downloadsPlaylists": subscribed}
+    monkeypatch.setattr(library.settings, "get_str", lambda key: answers.get(key, ""))
+    w.api = FakeApi(
+        [{"Id": "p1", "Name": "Gym", "MediaType": "Audio", "Etag": "e1"}],
+        {"p1": [song_item("tc31", "One", 1)]},
+    )
+    return w
+
+
+def test_every_catch_up_looks_at_the_playlists_once(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    """The change feed carries no playlist, so each catch-up is followed by
+    one listing of the playlists: a playlist whose Etag moved, or that is
+    new, is written, one the listing leaves out goes on the server's 404,
+    and the rest are not read."""
+    import time
+
+    w = _following(store, backend, tmp_path, monkeypatch)
+    music = tmp_path / "music"
+    store.set_watermark(watermark="x", enumerated=time.time())
+    w.catch_up = lambda: None
+    w._catchup_due = 0.0
+    w.refresh()
+    assert w._playlists_check
+    assert w._idle_until(None) is None
+    w.playlists_pass()
+    assert not w._playlists_check
+    assert (w.api.listed, w.api.read) == (1, ["p1"])
+    assert (music / "Gym.m3u8").read_text(encoding="utf-8").count("#EXTINF") == 1
+
+    # Nothing moved: one listing and nothing read.
+    w._playlists_check = True
+    w.playlists_pass()
+    assert (w.api.listed, w.api.read) == (2, ["p1"])
+
+    # Created while this Kodi was away, another one deleted, the first saved.
+    w.api.lists = [
+        {"Id": "p2", "Name": "TW", "MediaType": "Audio", "Etag": "e2"},
+    ]
+    w.api.items_by_list["p2"] = [song_item("tc32", "Two", 2)]
+    w._playlists_check = True
+    w.playlists_pass()
+    assert (w.api.listed, w.api.read) == (3, ["p1", "p2"])
+    assert (music / "TW.m3u8").is_file()
+    assert not (music / "Gym.m3u8").exists()
+    assert api_playlists.kept() == {"p2"}
+
+
+def test_a_check_asks_the_server_nothing_that_nothing_would_use(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    w = _following(store, backend, tmp_path, monkeypatch)
+    for switch in (False, None):
+        monkeypatch.setattr(api_playlists, "wanted", lambda switch=switch: switch)
+        w._playlists_check = True
+        w.playlists_pass()
+        # A check is never owed: the next catch-up looks again.
+        assert not w._playlists_check
+    assert w.api.listed == 0
+
+
+def test_a_subscribed_playlist_is_reconciled_when_its_etag_moves(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    """The downloads of a subscribed playlist follow the Etag the check
+    lists, with the playlist files off as well, and a reconcile that failed
+    is tried at the next check."""
+    from kofin.downloads import subscriptions
+
+    w = _following(store, backend, tmp_path, monkeypatch, subscribed="p1,gone")
+    monkeypatch.setattr(api_playlists, "wanted", lambda: False)
+    answer = [True]
+    reconciled = []
+
+    def reconcile(api, playlist_id):
+        reconciled.append(playlist_id)
+        return answer[0]
+
+    monkeypatch.setattr(subscriptions, "reconcile_playlist_direct", reconcile)
+    for etag, ok, expected in (
+        ("e1", True, ["p1"]),
+        ("e1", True, ["p1"]),
+        ("e2", False, ["p1", "p1"]),
+        ("e2", True, ["p1", "p1", "p1"]),
+        ("e2", True, ["p1", "p1", "p1"]),
+    ):
+        w.api.lists[0]["Etag"] = etag
+        answer[0] = ok
+        w._playlists_check = True
+        w.playlists_pass()
+        assert reconciled == expected
+    assert w.api.read == []
+    assert not (tmp_path / "music").exists()
+
+
+def test_the_websocket_names_the_playlists_this_kodi_follows(store, monkeypatch):
+    """A playlist this Kodi holds a file of, or is subscribed to, is named
+    to the playlists stage and asks no catch-up; anything else unknown still
+    does, and a removal of a followed playlist never reaches the catalogue."""
+    from kofin.sync.backends.api import library
+    from tests.unit.apifixtures import Server, worker
+
+    w = worker(store, Server({LIB: [movie()]}), [LIB], monkeypatch)
+    monkeypatch.setattr(api_playlists, "kept", lambda: {"kept"})
+    answers = {"deviceId": "device", "downloadsPlaylists": "subscribed"}
+    monkeypatch.setattr(library.settings, "get_str", lambda key: answers.get(key, ""))
+    w._catchup_due = 99.0
+    w.command("changed", ["kept", "subscribed"])
+    assert w._playlists_named == {"kept", "subscribed"}
+    assert w._catchup_due == 99.0
+    assert w._idle_until(None) is None
+    w.command("changed", ["kept", "new"])
+    assert w._catchup_due == 0
+
+    w._playlists_named.clear()
+    orphaned = []
+    monkeypatch.setattr(w, "_orphaned", lambda ids: orphaned.append(list(ids)) or [])
+    w.command("removed", ["kept"])
+    assert w._playlists_named == {"kept"} and orphaned == []
+    w.command("removed", ["kept", "a"])
+    assert orphaned == [["a"]]
+
+
+def test_the_playlists_the_websocket_named_follow_the_pass(store, monkeypatch):
+    """The rows a playlist names are the pass's to file, so the named
+    playlists wait while it settles; then each is written and its downloads
+    reconciled, in one go however many events named it."""
+    import time
+
+    from kofin.sync.backends.api import library
+    from tests.unit.apifixtures import Server, worker
+
+    w = worker(store, Server({LIB: [movie()]}), [LIB], monkeypatch)
+    applied, reconciled = [], []
+    monkeypatch.setattr(
+        api_playlists, "apply", lambda api, s, i: applied.append(i) or True
+    )
+    monkeypatch.setattr(w, "reconcile_subscriptions", lambda i="": reconciled.append(i))
+    store.publish([movie()], library=LIB)
+    monkeypatch.setattr(library, "PASS_SETTLE", 1.0)
+    w._published_at = time.monotonic()
+    w._playlists_named = {"b", "a"}
+    w.apply(None)
+    assert w._pass_settling
+    w.playlists_pass()
+    assert applied == [] and w._playlists_named == {"a", "b"}
+    assert w._idle_until(None) is None
+
+    w._pass_settling = False
+    w.playlists_pass()
+    assert applied == reconciled == ["a", "b"]
+    assert not w._playlists_named
