@@ -1993,60 +1993,71 @@ class Library(threading.Thread):
         """Bring the playlist files and the downloads of the subscribed
         playlists to the server once the pass has filed the rows they point
         at: every playlist after an enumeration or a request, the playlists
-        a catch-up finds moved, and the ones the websocket named."""
+        a catch-up finds moved, and the ones the websocket named, which a
+        broad pass that fails leaves to be written on their own."""
         if self._pass_settling:
             return
         if self._playlists_due:
             # Every playlist covers what a check or the websocket owes.
             self._playlists_due = self._playlists_check = False
-            self._playlists_named.clear()
-            self.reconcile_playlists()
+            if self.reconcile_playlists():
+                self._playlists_named.clear()
         elif self._playlists_check:
             self._playlists_check = False
-            self._playlists_named.clear()
-            self.check_playlists()
+            if self.check_playlists():
+                self._playlists_named.clear()
         elif self._playlists_named:
             named, self._playlists_named = self._playlists_named, set()
             self.follow_playlists(named)
 
-    def reconcile_playlists(self) -> None:
-        """Every playlist and every download subscription."""
+    def reconcile_playlists(self) -> bool:
+        """Every playlist and every download subscription. False when the
+        files were not reconciled."""
         try:
             stats = api_playlists.reconcile(self.api, self.store)
         except Exception:
             LOG.exception("playlists not reconciled; the next catch-up retries")
+            stats = {}
+            done = False
         else:
             if stats is None:
                 # Owed until the settings can say which way the switch is.
                 self._playlists_due = True
-                return
-            if stats:
-                LOG.debug("playlists reconciled: %s", stats)
+                return False
+            done = True
+        if stats:
+            LOG.debug("playlists reconciled: %s", stats)
         self.reconcile_subscriptions()
+        return done
 
-    def check_playlists(self) -> None:
+    def check_playlists(self) -> bool:
         """The playlists a catch-up finds moved, from one listing: the file of
         every playlist whose Etag no longer holds (api_playlists.reconcile),
         and the downloads of every subscribed playlist whose Etag moved since
-        they were last reconciled."""
+        they were last reconciled. False when the playlists were not listed
+        or their files not reconciled."""
         from kofin.downloads import subscriptions
 
         # While the switch cannot be read the files wait for the next
         # catch-up, which looks again.
         files = api_playlists.wanted()
         subscribed = subscriptions.subscribed(subscriptions.PLAYLIST_SETTING)
+        for dropped in set(self._subscription_etags) - set(subscribed):
+            del self._subscription_etags[dropped]
         if not files and not subscribed:
-            return
+            return True
         try:
             listed = self.api.playlists()
         except Exception:
             LOG.exception("playlists not listed; the next catch-up retries")
-            return
+            return False
+        done = True
         if files:
             try:
                 stats = api_playlists.reconcile(self.api, self.store, listed=listed)
             except Exception:
                 LOG.exception("playlists not reconciled; the next catch-up retries")
+                done = False
             else:
                 if stats and (stats.get("written") or stats.get("pruned")):
                     LOG.debug("playlists reconciled: %s", stats)
@@ -2063,6 +2074,7 @@ class Library(threading.Thread):
                 continue
             if subscriptions.reconcile_playlist_direct(self.api, playlist_id):
                 self._subscription_etags[playlist_id] = etag
+        return done
 
     def follow_playlists(self, named: Collection[str]) -> None:
         """The playlists the websocket named: each written, or removed when
@@ -2088,6 +2100,10 @@ class Library(threading.Thread):
 
         try:
             if playlist_id:
+                # The viewer may have dropped the subscription and taken it
+                # again since its Etag was remembered: the next check
+                # reconciles it whatever this reconcile comes to.
+                self._subscription_etags.pop(playlist_id, None)
                 subscriptions.reconcile_playlist_direct(self.api, playlist_id)
             else:
                 subscriptions.reconcile_music_libraries(self.api)

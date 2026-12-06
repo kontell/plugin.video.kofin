@@ -767,3 +767,85 @@ def test_the_playlists_the_websocket_named_follow_the_pass(store, monkeypatch):
     w.playlists_pass()
     assert applied == reconciled == ["a", "b"]
     assert not w._playlists_named
+
+
+def test_a_named_playlist_outlives_a_broad_pass_that_fails(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    """A playlist the websocket named waits through a check or a full pass
+    that fails, and is written on its own after it; one that succeeds
+    covers it."""
+    w = _following(store, backend, tmp_path, monkeypatch)
+    applied = []
+    monkeypatch.setattr(
+        api_playlists, "apply", lambda api, s, i: applied.append(i) or True
+    )
+    monkeypatch.setattr(w, "reconcile_subscriptions", lambda i="": None)
+    listing = w.api.playlists
+
+    def refused():
+        raise HttpError(503, "GET /Items -> 503")
+
+    w.api.playlists = refused
+    w._playlists_named = {"p1"}
+    w._playlists_check = True
+    w.playlists_pass()
+    assert not w._playlists_check
+    assert w._playlists_named == {"p1"} and applied == []
+    w.playlists_pass()
+    assert applied == ["p1"] and not w._playlists_named
+
+    def away(*args, **kwargs):
+        raise OSError("server away")
+
+    monkeypatch.setattr(api_playlists, "reconcile", away)
+    w._playlists_named = {"p1"}
+    w._playlists_due = True
+    w.playlists_pass()
+    assert not w._playlists_due and w._playlists_named == {"p1"}
+
+    monkeypatch.setattr(api_playlists, "reconcile", lambda *args, **kwargs: {})
+    w.api.playlists = listing
+    w._playlists_check = True
+    w.playlists_pass()
+    assert not w._playlists_named and applied == ["p1"]
+
+
+def test_a_requested_subscription_reconcile_forgets_the_remembered_etag(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    """The viewer can drop a subscription and take it again between checks.
+    A reconcile the request asks for that fails is tried again by the next
+    check, though the playlist's Etag is the one the check last reconciled
+    at; a playlist no longer subscribed is forgotten."""
+    from kofin.downloads import subscriptions
+    from kofin.sync.backends.api import library
+
+    w = _following(store, backend, tmp_path, monkeypatch, subscribed="p1")
+    monkeypatch.setattr(api_playlists, "wanted", lambda: False)
+    answer = [True]
+    reconciled = []
+
+    def reconcile(api, playlist_id):
+        reconciled.append(playlist_id)
+        return answer[0]
+
+    monkeypatch.setattr(subscriptions, "reconcile_playlist_direct", reconcile)
+    w._playlists_check = True
+    w.playlists_pass()
+    assert reconciled == ["p1"] and w._subscription_etags == {"p1": "e1"}
+
+    answer[0] = False
+    w.command("SyncPlaylists", {"Id": "p1"})
+    assert reconciled == ["p1", "p1"] and w._subscription_etags == {}
+    answer[0] = True
+    w._playlists_check = True
+    w.playlists_pass()
+    assert reconciled == ["p1", "p1", "p1"] and w._subscription_etags == {"p1": "e1"}
+
+    monkeypatch.setattr(
+        library.settings, "get_str", lambda key: "device" if key == "deviceId" else ""
+    )
+    w._playlists_check = True
+    w.playlists_pass()
+    assert w._subscription_etags == {} and reconciled == ["p1", "p1", "p1"]
