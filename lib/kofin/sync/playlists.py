@@ -806,10 +806,13 @@ def _prune(
     if "Audio" in kinds:
         for existing in _list_files(audio_dir):
             if existing.endswith(".tmp"):
-                try:
-                    os.remove(os.path.join(audio_dir, existing))
-                except OSError:
-                    pass
+                # A view's is spared: the download workers write the views,
+                # and one may have its temporary file open now.
+                if existing[: -len(".tmp")] not in OURS:
+                    try:
+                        os.remove(os.path.join(audio_dir, existing))
+                    except OSError:
+                        pass
                 continue
             if existing == FOLDER_ICON or existing in OURS:
                 continue

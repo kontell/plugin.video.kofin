@@ -939,3 +939,24 @@ def test_a_server_playlist_on_the_reserved_name_moves_off_it_and_leaves_the_view
         resolver=resolver,
     )
     assert sorted(p.name for p in root.glob("*.m3u8")) == [moved]
+
+
+def test_the_sweep_leaves_a_views_temporary_file_to_its_writer(tmp_path):
+    """A pass removes what a write of its own left half done, but the
+    download workers write the Downloaded-music view on threads of their
+    own, and the view's temporary file may be open while a pass runs."""
+    root = tmp_path / "Kofin"
+    root.mkdir()
+    view = root / (playlists.DOWNLOADED_MUSIC_M3U8 + ".tmp")
+    view.write_text("#EXTM3U\n", encoding="utf-8")
+    (root / "Gym.m3u8.tmp").write_text("#EXTM3U\n", encoding="utf-8")
+    api = FakeApi(
+        playlist_list=[_audio_playlist("Gym", "one")],
+        items_by_id={"pl1": [{"Id": "a1", "Type": "Audio"}]},
+    )
+    playlists.reconcile(
+        api, FakeState(), {"Audio"}, music_root=str(root), resolver=_audio_resolver()
+    )
+    assert view.is_file()
+    assert not (root / "Gym.m3u8.tmp").exists()
+    assert (root / "Gym.m3u8").is_file()
