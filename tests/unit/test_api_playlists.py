@@ -1,5 +1,8 @@
 """Jellyfin playlists as Kodi playlist files."""
 
+import pytest
+
+from kofin.core.http import HttpError
 from kofin.sync import private
 from kofin.sync.backends.api import paths
 from kofin.sync.backends.api import playlists as api_playlists
@@ -16,14 +19,21 @@ from tests.unit.apifixtures import (  # noqa: F401
 
 
 class FakeApi:
+    """The server's playlists, each answering by id; an id it does not
+    list answers 404, as a deleted playlist does."""
+
     def __init__(self, lists, items):
         self.lists = lists
         self.items_by_list = items
+        self.listed = 0
+        self.read = []
 
     def playlists(self):
+        self.listed += 1
         return self.lists
 
     def playlist_items(self, playlist_id, start_index=0, limit=100):
+        self.read.append(playlist_id)
         items = self.items_by_list.get(playlist_id, [])
         return {
             "Items": items[start_index : start_index + limit],
@@ -31,7 +41,10 @@ class FakeApi:
         }
 
     def item(self, playlist_id):
-        return next((p for p in self.lists if p["Id"] == playlist_id), None)
+        for playlist in self.lists:
+            if playlist["Id"] == playlist_id:
+                return playlist
+        raise HttpError(404, "GET /Items/%s -> 404" % playlist_id)
 
 
 def synced(store, *pairs):
@@ -544,3 +557,40 @@ def test_a_service_that_starts_with_the_switch_off_owes_the_playlists_pass(
         monkeypatch.setattr(api_playlists, "owed", lambda owed=owed: owed)
         w._run(SimpleNamespace(abortRequested=lambda: True))
         assert w._playlists_due is owed
+
+
+def test_a_playlist_the_server_answers_404_for_leaves_kodi(
+    store, backend, kodi, tmp_path, monkeypatch
+):
+    """Deleted, or no longer the user's to see: Jellyfin answers 404 for the
+    playlist, and its file and its state go. Any other failure is raised."""
+    from kofin.sync import kofindb
+
+    monkeypatch.setattr(api_playlists, "wanted", lambda: True)
+    backend.setup()
+    store.publish(album_bundle(songs=1), library=LIB)
+    backend.reconcile()
+    synced(store, (LIB, "music"))
+    api = FakeApi(
+        [{"Id": "p", "Name": "Gym", "MediaType": "Audio", "Etag": "1"}],
+        {"p": [song_item("tc31", "One", 1)]},
+    )
+    root = tmp_path / "music"
+    assert api_playlists.apply(api, store, "p", music_root=str(root))
+    assert (root / "Gym.m3u8").is_file()
+
+    def refused(playlist_id):
+        raise HttpError(500, "GET /Items/p -> 500")
+
+    api.item = refused
+    with pytest.raises(HttpError):
+        api_playlists.apply(api, store, "p", music_root=str(root))
+    assert (root / "Gym.m3u8").is_file()
+
+    del api.item
+    api.lists = []
+    assert api_playlists.apply(api, store, "p", music_root=str(root))
+    assert not (root / "Gym.m3u8").exists()
+    with private.Database() as db:
+        assert kofindb.JellyfinDatabase(db.cursor).get_playlist_states() == []
+    assert api_playlists.kept() == set()

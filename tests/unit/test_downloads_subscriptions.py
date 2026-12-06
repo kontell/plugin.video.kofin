@@ -6,6 +6,7 @@ from kofin.core import ipc
 from kofin.downloads import store, subscriptions
 from kofin.sync import private as sync_db
 from kofin.core.api import IncompleteListing
+from kofin.core.http import HttpError
 
 
 @pytest.fixture
@@ -258,3 +259,33 @@ def test_music_library_poll_mirrors_changes_without_bulk_album_gate(wired, monke
     assert [body["Ids"] for method, body in wired if method == ipc.DOWNLOAD_REMOVE] == [
         ["a"]
     ]
+
+
+@pytest.mark.parametrize(
+    "failure, done",
+    [
+        (HttpError(404, "GET /Items/mix -> 404"), True),
+        (HttpError(500, "GET /Items/mix -> 500"), False),
+        (OSError("unreachable"), False),
+    ],
+    ids=["gone", "server-error", "unreachable"],
+)
+def test_a_playlist_subscription_says_whether_it_was_reconciled(
+    wired, monkeypatch, failure, done
+):
+    """A playlist the server answers 404 for has nothing to reconcile; a
+    failure is reported, so a caller that follows the playlist's Etag asks
+    again."""
+    monkeypatch.setattr(
+        subscriptions.settings,
+        "get_str",
+        lambda key: "mix" if key == subscriptions.PLAYLIST_SETTING else "",
+    )
+
+    class Api:
+        def item(self, item_id):
+            raise failure
+
+    assert subscriptions.reconcile_playlist_direct(Api(), "mix") is done
+    assert subscriptions.reconcile_playlist_direct(Api(), "other") is True
+    assert wired == []

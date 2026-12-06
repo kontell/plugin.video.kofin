@@ -25,6 +25,7 @@ from collections.abc import Iterable
 import xbmcvfs
 
 from kofin.core import settings
+from kofin.core.http import HttpError
 from kofin.core.log import Logger
 from kofin.core.api import paged
 from kofin.sync import kofindb as jellyfin_db
@@ -580,6 +581,52 @@ def _materialize(
     return Materialized(filename, written, renamed, len(entries), missing)
 
 
+def _directory(side: str, music_root: str | None, video_root: str | None) -> str:
+    if side == "Audio":
+        return managed_dir(music_root)
+    return video_root if video_root is not None else managed_video_dir()
+
+
+def _drop(
+    state: jellyfin_db.JellyfinDatabase,
+    playlist_id: str,
+    stored: Any,
+    music_root: str | None,
+    video_root: str | None,
+) -> bool:
+    """Remove a stored playlist's file and its state. True when there was one."""
+    if not stored:
+        return False
+    _remove_stored(_directory(stored[0], music_root, video_root), stored[0], stored[1])
+    state.remove_playlist_state(playlist_id)
+    return True
+
+
+def forget(
+    state: jellyfin_db.JellyfinDatabase,
+    playlist_id: str,
+    music_root: str | None = None,
+    video_root: str | None = None,
+) -> bool:
+    """Remove the file and the state of a playlist the server says is gone.
+    True when there was one."""
+    stored = state.get_playlist_state(playlist_id)
+    return _drop(state, playlist_id, stored, music_root, video_root)
+
+
+def _gone(api: Any, playlist_id: str) -> bool:
+    """Whether the server says the playlist is gone. Jellyfin answers 404
+    for a playlist deleted and for one the user can no longer see; any
+    other answer, a failure included, keeps it."""
+    try:
+        api.item(playlist_id)
+    except HttpError as error:
+        return error.status == 404
+    except Exception as error:
+        LOG.debug("playlist %s not confirmed gone: %s", playlist_id, error)
+    return False
+
+
 def apply_one(
     api: Any,
     state: jellyfin_db.JellyfinDatabase,
@@ -589,32 +636,29 @@ def apply_one(
     video_root: str | None = None,
     resolver: Any = None,
 ) -> bool:
-    """Materialize one server playlist. True when a file was written or removed."""
+    """Materialize one server playlist. True when a file was written or removed.
+
+    A stored copy whose Etag still holds is current without a read of the
+    playlist's items: the server's Etag moves with every save of the
+    playlist, and the side a copy is written on is the one it declares.
+    """
     playlist_id = playlist.get("Id") or ""
     if not playlist_id:
         return False
-    items = _iter_playlist_items(api, playlist_id)
-    side = playlist_side(playlist.get("MediaType") or "", items)
     stored = state.get_playlist_state(playlist_id)
+    declared = playlist.get("MediaType") or ""
+    if declared in kinds and _stands(
+        stored,
+        declared,
+        _checksum(playlist),
+        _directory(declared, music_root, video_root),
+    ):
+        return False
+    items = _iter_playlist_items(api, playlist_id)
+    side = playlist_side(declared, items)
     if side is None or side not in kinds:
-        if stored:
-            directory = (
-                managed_dir(music_root)
-                if stored[0] == "Audio"
-                else managed_video_dir() if video_root is None else video_root
-            )
-            _remove_stored(directory, stored[0], stored[1])
-            state.remove_playlist_state(playlist_id)
-            return True
-        return False
-
-    directory = (
-        managed_dir(music_root)
-        if side == "Audio"
-        else (video_root if video_root is not None else managed_video_dir())
-    )
-    if _stands(stored, side, _checksum(playlist), directory):
-        return False
+        return _drop(state, playlist_id, stored, music_root, video_root)
+    directory = _directory(side, music_root, video_root)
     if not os.path.isdir(directory):
         os.makedirs(directory)
     write_folder_icon(directory)
@@ -633,85 +677,79 @@ def reconcile(
     music_root: str | None = None,
     video_root: str | None = None,
     resolver: Any = None,
+    listed: list[dict[str, Any]] | None = None,
 ) -> dict[str, int]:
-    """Full list + Etag skip + prune for the enabled sides."""
+    """Every playlist of the enabled sides written from the server's listing
+    (``listed``, or the server is asked), those whose Etag still holds
+    skipped unread, and a stored one the listing leaves out removed once
+    the server says it is gone."""
     stats = {"playlists": 0, "written": 0, "tracks": 0, "skipped": 0, "pruned": 0}
     if not kinds:
         return stats
+    if listed is None:
+        listed = api.playlists()
 
-    listed = api.playlists()
-    want_audio: set[str] = set()
-    want_video: set[str] = set()
-    taken_audio: set[str] = set(RESERVED_STEMS)
-    taken_video: set[str] = set()
-
-    audio_dir = managed_dir(music_root)
-    video_dir = video_root if video_root is not None else managed_video_dir()
-    if "Audio" in kinds and not os.path.isdir(audio_dir):
-        os.makedirs(audio_dir)
-        write_folder_icon(audio_dir)
-    if "Video" in kinds and not os.path.isdir(video_dir):
-        os.makedirs(video_dir)
-        write_folder_icon(video_dir)
-
-    standing_audio = (
-        [
-            name
-            for name in _list_files(audio_dir)
-            if name.endswith(".m3u8") and name not in OURS
-        ]
-        if os.path.isdir(audio_dir)
-        else []
-    )
-    standing_video = (
-        [name for name in _list_files(video_dir) if name.endswith(".m3u8")]
-        if os.path.isdir(video_dir)
-        else []
-    )
-
-    if not listed:
-        if standing_audio or standing_video:
-            LOG.warning(
-                "playlists: the server listed none while managed "
-                "playlist(s) stand — skipping the prune rather than emptying "
-                "the folder"
-            )
-        return stats
+    directories = {
+        kind: _directory(kind, music_root, video_root) for kind in ("Audio", "Video")
+    }
+    for kind in kinds:
+        if not os.path.isdir(directories[kind]):
+            os.makedirs(directories[kind])
+            write_folder_icon(directories[kind])
+    want: dict[str, set[str]] = {"Audio": set(), "Video": set()}
+    taken: dict[str, set[str]] = {"Audio": set(RESERVED_STEMS), "Video": set()}
 
     def keep(prior: Any) -> None:
         """A playlist the pass could not write keeps its file and state."""
-        if prior and prior[0] == "Audio":
-            want_audio.add(prior[1])
-        elif prior and prior[0] == "Video":
-            want_video.add(prior[1])
+        if prior and prior[0] in want:
+            want[prior[0]].add(prior[1])
 
+    listed_ids: set[str] = set()
+    pending: list[tuple[dict[str, Any], Any]] = []
     for playlist in listed:
         playlist_id = playlist.get("Id") or ""
         if not playlist_id:
             continue
+        listed_ids.add(playlist_id)
+        declared = playlist.get("MediaType") or ""
+        if declared not in kinds:
+            continue
+        stored = state.get_playlist_state(playlist_id)
+        if stored is not None and _stands(
+            stored, declared, _checksum(playlist), directories[declared]
+        ):
+            want[declared].add(stored[1])
+            taken[declared].add(os.path.splitext(stored[1])[0].lower())
+            stats["playlists"] += 1
+        else:
+            pending.append((playlist, stored))
+    # The names that stand are taken first, then the ones a rewrite keeps,
+    # so a new playlist of the same title never writes over either.
+    pending.sort(key=lambda entry: not entry[1])
+
+    for playlist, stored in pending:
+        playlist_id = playlist["Id"]
         try:
             items = _iter_playlist_items(api, playlist_id)
         except Exception:
             LOG.exception(
                 "playlist %s: items listing failed; keeping prior state", playlist_id
             )
-            keep(state.get_playlist_state(playlist_id))
+            keep(stored)
             continue
         side = playlist_side(playlist.get("MediaType") or "", items)
-        if side is None or side not in kinds:
-            continue
-        stored = state.get_playlist_state(playlist_id)
-        directory = audio_dir if side == "Audio" else video_dir
-        taken = taken_audio if side == "Audio" else taken_video
-        want = want_audio if side == "Audio" else want_video
-        if stored is not None and _stands(stored, side, _checksum(playlist), directory):
-            want.add(stored[1])
-            taken.add(os.path.splitext(stored[1])[0].lower())
-            stats["playlists"] += 1
+        if side is None:
             continue
         try:
             done = _materialize(
-                state, playlist, items, side, stored, directory, taken, resolver
+                state,
+                playlist,
+                items,
+                side,
+                stored,
+                directories[side],
+                taken[side],
+                resolver,
             )
         except Exception:
             LOG.exception("playlist %s: not written; keeping prior state", playlist_id)
@@ -721,12 +759,12 @@ def reconcile(
         stats["skipped"] += done.missing
         if done.renamed:
             stats["pruned"] += 1
-        want.add(done.filename)
+        want[side].add(done.filename)
         stats["playlists"] += 1
         if done.written:
             stats["written"] += 1
 
-    _prune(state, kinds, audio_dir, video_dir, want_audio, want_video, stats)
+    _prune(api, state, kinds, directories, want, listed_ids, stats)
     LOG.debug(
         "playlists: %d playlist(s), %d rewritten, %d track(s), "
         "%d skipped, %d pruned",
@@ -740,27 +778,31 @@ def reconcile(
 
 
 def _prune(
+    api: Any,
     state: jellyfin_db.JellyfinDatabase,
     kinds: set[str],
-    audio_dir: str,
-    video_dir: str,
-    want_audio: set[str],
-    want_video: set[str],
+    directories: dict[str, str],
+    want: dict[str, set[str]],
+    listed_ids: set[str],
     stats: dict[str, int],
 ) -> None:
-    """Remove what the listing no longer names: the stored states of the
-    enabled sides first, then every managed file the pass did not write."""
-    known = {row[0]: row for row in state.get_playlist_states()}
-    for playlist_id, media_type, filename, _checksum in list(known.values()):
-        if media_type == "Audio" and "Audio" in kinds and filename not in want_audio:
-            _remove_stored(audio_dir, "Audio", filename)
-            state.remove_playlist_state(playlist_id)
-            stats["pruned"] += 1
-        elif media_type == "Video" and "Video" in kinds and filename not in want_video:
-            remove_managed_file(video_dir, filename)
-            state.remove_playlist_state(playlist_id)
-            stats["pruned"] += 1
+    """Remove the stored states of the enabled sides the pass did not write,
+    then every managed file it did not write. A state the listing named is
+    no longer a playlist of its side; one the listing left out goes only
+    when the server says it is gone, since a listing proves nothing by
+    what it leaves out."""
+    for playlist_id, media_type, filename, _checksum in state.get_playlist_states():
+        if media_type not in kinds or filename in want[media_type]:
+            continue
+        if playlist_id not in listed_ids and not _gone(api, playlist_id):
+            want[media_type].add(filename)
+            continue
+        _remove_stored(directories[media_type], media_type, filename)
+        state.remove_playlist_state(playlist_id)
+        stats["pruned"] += 1
 
+    audio_dir, video_dir = directories["Audio"], directories["Video"]
+    want_audio, want_video = want["Audio"], want["Video"]
     if "Audio" in kinds:
         for existing in _list_files(audio_dir):
             if existing.endswith(".tmp"):
