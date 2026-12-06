@@ -1,3 +1,6 @@
+v1.0.3
+- Playlists made or changed in Jellyfin reach Kodi without a library update.
+
 v1.0.2
 - A long sync no longer undoes watched marks changed elsewhere in the meantime.
 - On Kodi 23, Kodi's own "Mark as watched" and "Reset resume position" work in the Kofin add-on.
