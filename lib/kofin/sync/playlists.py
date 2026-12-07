@@ -217,6 +217,11 @@ def render_m3u8(entries: Iterable[Entry]) -> str:
     return "\n".join(lines)
 
 
+def _stem(filename: str) -> str:
+    """The key ``taken`` holds a file name under."""
+    return os.path.splitext(filename)[0].lower()
+
+
 def _unique_stem(name: str, taken: set[str]) -> str:
     base = _cut(safe_filename(name))
     candidate = base
@@ -503,7 +508,7 @@ class Materialized(NamedTuple):
 
     filename: str
     written: bool  # the file on disk changed
-    renamed: bool  # the stored file under another name was removed
+    renamed: bool  # written under a name other than the stored one
     entries: int
     missing: int
 
@@ -547,7 +552,8 @@ def _materialize(
     resolver: Any,
 ) -> Materialized:
     """Write the playlist's file, keeping its stored name while the title
-    matches, and record the state.
+    matches, and record the state. A stored file under another name is the
+    caller's to remove: within a pass, another playlist may hold that name.
 
     A write the resolver left short (an entry the pass has not filed yet)
     stays dirty: the server's Etag will not move when Kodi files the item,
@@ -563,8 +569,6 @@ def _materialize(
         stored_filename=keep,
     )
     renamed = bool(stored and stored[1] != filename)
-    if renamed:
-        _remove_stored(directory, stored[0], stored[1], copy=filename)
     state.add_playlist_state(
         playlist.get("Id") or "",
         side,
@@ -667,6 +671,8 @@ def apply_one(
     done = _materialize(
         state, playlist, items, side, stored, directory, taken, resolver
     )
+    if done.renamed and stored is not None:
+        _remove_stored(directory, stored[0], stored[1], copy=done.filename)
     return done.written or done.renamed
 
 
@@ -696,13 +702,16 @@ def reconcile(
         if not os.path.isdir(directories[kind]):
             os.makedirs(directories[kind])
             write_folder_icon(directories[kind])
-    want: dict[str, set[str]] = {"Audio": set(), "Video": set()}
+    # Each side's file names the pass holds, and the playlist holding each.
+    want: dict[str, dict[str, str]] = {"Audio": {}, "Video": {}}
     taken: dict[str, set[str]] = {"Audio": set(RESERVED_STEMS), "Video": set()}
 
-    def keep(prior: Any) -> None:
-        """A playlist the pass could not write keeps its file and state."""
+    def keep(playlist_id: str, prior: Any) -> None:
+        """A playlist the pass could not write keeps its file, its state and
+        its name, unless another playlist of the pass has written the file."""
         if prior and prior[0] in want:
-            want[prior[0]].add(prior[1])
+            want[prior[0]].setdefault(prior[1], playlist_id)
+            taken[prior[0]].add(_stem(prior[1]))
 
     listed_ids: set[str] = set()
     pending: list[tuple[dict[str, Any], Any]] = []
@@ -718,15 +727,17 @@ def reconcile(
         if stored is not None and _stands(
             stored, declared, _checksum(playlist), directories[declared]
         ):
-            want[declared].add(stored[1])
-            taken[declared].add(os.path.splitext(stored[1])[0].lower())
+            want[declared][stored[1]] = playlist_id
+            taken[declared].add(_stem(stored[1]))
             stats["playlists"] += 1
         else:
             pending.append((playlist, stored))
-    # The names that stand are taken first, then the ones a rewrite keeps,
-    # so a new playlist of the same title never writes over either.
+    claims = _claim_kept_names(pending, taken)
+    # A playlist Kodi has is named before a new one, so a name one of them
+    # gives up, or keeps through a failed read, is settled first.
     pending.sort(key=lambda entry: not entry[1])
 
+    moved: list[tuple[Any, str]] = []
     for playlist, stored in pending:
         playlist_id = playlist["Id"]
         try:
@@ -735,9 +746,14 @@ def reconcile(
             LOG.exception(
                 "playlist %s: items listing failed; keeping prior state", playlist_id
             )
-            keep(stored)
+            keep(playlist_id, stored)
             continue
         side = playlist_side(playlist.get("MediaType") or "", items)
+        claim = claims.get(playlist_id)
+        if claim is not None:
+            # Its own name, back for its write, or for another playlist
+            # when it is no longer a playlist of its side.
+            taken[claim[0]].discard(claim[1])
         if side is None:
             continue
         try:
@@ -753,17 +769,26 @@ def reconcile(
             )
         except Exception:
             LOG.exception("playlist %s: not written; keeping prior state", playlist_id)
-            keep(stored)
+            keep(playlist_id, stored)
             continue
         stats["tracks"] += done.entries
         stats["skipped"] += done.missing
         if done.renamed:
-            stats["pruned"] += 1
-        want[side].add(done.filename)
+            moved.append((stored, done.filename))
+        want[side][done.filename] = playlist_id
         stats["playlists"] += 1
         if done.written:
             stats["written"] += 1
 
+    for stored, filename in moved:
+        # The name a renamed playlist left may be another's by now.
+        left = stored[0]
+        if (
+            left in want
+            and stored[1] not in want[left]
+            and _remove_stored(directories[left], left, stored[1], copy=filename)
+        ):
+            stats["pruned"] += 1
     _prune(api, state, kinds, directories, want, listed_ids, stats)
     LOG.debug(
         "playlists: %d playlist(s), %d rewritten, %d track(s), "
@@ -777,25 +802,54 @@ def reconcile(
     return stats
 
 
+def _claim_kept_names(
+    pending: list[tuple[dict[str, Any], Any]], taken: dict[str, set[str]]
+) -> dict[str, tuple[str, str]]:
+    """Claim in ``taken`` the name each pending playlist keeps (its title
+    still matches its stored file) before any playlist is named, so neither
+    a new playlist nor a renamed one named first takes it. Returns each
+    claim, side and key, by playlist id: a playlist gives its own back
+    before it is written, since ``taken`` holds other names' collisions."""
+    claims: dict[str, tuple[str, str]] = {}
+    for playlist, stored in pending:
+        if not (stored and stored[1]) or not _stem_matches_title(
+            playlist.get("Name") or "playlist", stored[1]
+        ):
+            continue
+        side = playlist.get("MediaType") or ""
+        stem = _stem(stored[1])
+        if stem not in taken[side]:
+            taken[side].add(stem)
+            claims[playlist["Id"]] = (side, stem)
+    return claims
+
+
 def _prune(
     api: Any,
     state: jellyfin_db.JellyfinDatabase,
     kinds: set[str],
     directories: dict[str, str],
-    want: dict[str, set[str]],
+    want: dict[str, dict[str, str]],
     listed_ids: set[str],
     stats: dict[str, int],
 ) -> None:
     """Remove the stored states of the enabled sides the pass did not write,
-    then every managed file it did not write. A state the listing named is
-    no longer a playlist of its side; one the listing left out goes only
-    when the server says it is gone, since a listing proves nothing by
-    what it leaves out."""
+    then every managed file it did not write. A state whose file another
+    playlist of the pass holds goes, and the file stays. A state the
+    listing named is no longer a playlist of its side; one the listing left
+    out goes only when the server says it is gone, since a listing proves
+    nothing by what it leaves out."""
     for playlist_id, media_type, filename, _checksum in state.get_playlist_states():
-        if media_type not in kinds or filename in want[media_type]:
+        if media_type not in kinds:
+            continue
+        holder = want[media_type].get(filename)
+        if holder == playlist_id:
+            continue
+        if holder is not None:
+            state.remove_playlist_state(playlist_id)
             continue
         if playlist_id not in listed_ids and not _gone(api, playlist_id):
-            want[media_type].add(filename)
+            want[media_type][filename] = playlist_id
             continue
         _remove_stored(directories[media_type], media_type, filename)
         state.remove_playlist_state(playlist_id)

@@ -860,6 +860,255 @@ def test_a_new_playlist_never_writes_over_one_of_the_same_title(tmp_path):
     assert SONG_LINE in (tmp_path / "Mix.m3u8").read_text(encoding="utf-8")
 
 
+def _song_line(song_id):
+    return "musicdb://songs/%s.flac" % song_id
+
+
+def _songs_resolver(*song_ids):
+    return FakeResolver(
+        {
+            (song_id, "Audio"): playlists.Entry(_song_line(song_id), song_id)
+            for song_id in song_ids
+        }
+    )
+
+
+def _stored(root, state, playlist_id, filename, etag, song_id):
+    """A playlist Kodi has: its file, of one song, and its state at ``etag``."""
+    (root / filename).write_text(
+        playlists.render_m3u8([playlists.Entry(_song_line(song_id), song_id)]),
+        encoding="utf-8",
+    )
+    state.add_playlist_state(
+        playlist_id, "Audio", filename, playlists.reference_checksum(etag)
+    )
+
+
+def _songs_in(path):
+    return [
+        line.rsplit("/", 1)[1].split(".")[0]
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("musicdb://")
+    ]
+
+
+def _m3u8_names(root):
+    return sorted(path.name for path in root.glob("*.m3u8"))
+
+
+@pytest.mark.parametrize("renamed_first", [True, False], ids=["renamed", "kept"])
+def test_a_renamed_playlist_never_takes_the_name_a_rewrite_keeps(
+    tmp_path, renamed_first
+):
+    """The names the rewrites keep are claimed before any playlist is named:
+    a playlist renamed to the title of another that moved in the same pass
+    takes "(2)", whichever the server lists first, and the other keeps its
+    file."""
+    state = FakeState()
+    _stored(tmp_path, state, "renamed", "Old.m3u8", "r1", "r")
+    _stored(tmp_path, state, "kept", "Mix.m3u8", "k1", "k")
+    listing = [
+        _audio_playlist("Mix", "r2", playlist_id="renamed"),
+        _audio_playlist("Mix", "k2", playlist_id="kept"),
+    ]
+    api = FakeApi(
+        playlist_list=listing if renamed_first else listing[::-1],
+        items_by_id={
+            "renamed": [{"Id": "r", "Type": "Audio"}],
+            "kept": [{"Id": "k", "Type": "Audio"}],
+        },
+    )
+    playlists.reconcile(
+        api,
+        state,
+        {"Audio"},
+        music_root=str(tmp_path),
+        resolver=_songs_resolver("r", "k"),
+    )
+    assert state.get_playlist_state("kept")[1] == "Mix.m3u8"
+    assert state.get_playlist_state("renamed")[1] == "Mix (2).m3u8"
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["k"]
+    assert _songs_in(tmp_path / "Mix (2).m3u8") == ["r"]
+    assert _m3u8_names(tmp_path) == ["Mix (2).m3u8", "Mix.m3u8"]
+
+
+@pytest.mark.parametrize("title", ["Foo", "Baz"], ids=["swap", "chain"])
+@pytest.mark.parametrize("a_first", [True, False], ids=["a-first", "b-first"])
+def test_a_name_a_renamed_playlist_leaves_stays_with_the_one_that_takes_it(
+    tmp_path, title, a_first
+):
+    """A renamed playlist's old file goes once every playlist of the pass is
+    named, and only while no other playlist holds that name: A renamed to
+    B's title, B renamed away from it (to A's title, or a third)."""
+    state = FakeState()
+    _stored(tmp_path, state, "A", "Foo.m3u8", "a1", "a")
+    _stored(tmp_path, state, "B", "Bar.m3u8", "b1", "b")
+    listing = [
+        _audio_playlist("Bar", "a2", playlist_id="A"),
+        _audio_playlist(title, "b2", playlist_id="B"),
+    ]
+    api = FakeApi(
+        playlist_list=listing if a_first else listing[::-1],
+        items_by_id={
+            "A": [{"Id": "a", "Type": "Audio"}],
+            "B": [{"Id": "b", "Type": "Audio"}],
+        },
+    )
+    playlists.reconcile(
+        api,
+        state,
+        {"Audio"},
+        music_root=str(tmp_path),
+        resolver=_songs_resolver("a", "b"),
+    )
+    assert state.get_playlist_state("A")[1] == "Bar.m3u8"
+    assert state.get_playlist_state("B")[1] == title + ".m3u8"
+    assert _songs_in(tmp_path / "Bar.m3u8") == ["a"]
+    assert _songs_in(tmp_path / (title + ".m3u8")) == ["b"]
+    assert _m3u8_names(tmp_path) == sorted(["Bar.m3u8", title + ".m3u8"])
+
+
+@pytest.mark.parametrize("title", ["Mix", "Jam"], ids=["kept", "renamed"])
+def test_a_playlist_whose_read_fails_keeps_its_file_and_its_name(tmp_path, title):
+    """A playlist the server does not give the items of keeps its file, and
+    its name stays taken, whether its title still matches the file or not:
+    a new playlist of the file's title takes "(2)"."""
+
+    class Api(FakeApi):
+        def playlist_items(self, playlist_id, start_index=0, limit=100):
+            if playlist_id == "failing":
+                return {}
+            return super().playlist_items(playlist_id, start_index, limit)
+
+    state = FakeState()
+    _stored(tmp_path, state, "failing", "Mix.m3u8", "f1", "f")
+    api = Api(
+        playlist_list=[
+            _audio_playlist("Mix", "n1", playlist_id="new"),
+            _audio_playlist(title, "f2", playlist_id="failing"),
+        ],
+        items_by_id={"new": [{"Id": "n", "Type": "Audio"}]},
+    )
+    playlists.reconcile(
+        api,
+        state,
+        {"Audio"},
+        music_root=str(tmp_path),
+        resolver=_songs_resolver("f", "n"),
+    )
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["f"]
+    assert state.get_playlist_state("failing") == (
+        "Audio",
+        "Mix.m3u8",
+        playlists.reference_checksum("f1"),
+    )
+    assert state.get_playlist_state("new")[1] == "Mix (2).m3u8"
+    assert _songs_in(tmp_path / "Mix (2).m3u8") == ["n"]
+
+
+def test_a_playlist_whose_read_fails_leaves_a_name_another_took_first(tmp_path):
+    """A playlist renamed away from its file, whose read then fails, keeps
+    no claim on a name another playlist of the pass has written: that one
+    keeps it, and the failing one's state goes, to be written anew."""
+
+    class Api(FakeApi):
+        def playlist_items(self, playlist_id, start_index=0, limit=100):
+            if playlist_id == "failing":
+                return {}
+            return super().playlist_items(playlist_id, start_index, limit)
+
+    state = FakeState()
+    _stored(tmp_path, state, "failing", "Mix.m3u8", "f1", "f")
+    _stored(tmp_path, state, "renamed", "Old.m3u8", "r1", "r")
+    api = Api(
+        playlist_list=[
+            _audio_playlist("Mix", "r2", playlist_id="renamed"),
+            _audio_playlist("Jam", "f2", playlist_id="failing"),
+        ],
+        items_by_id={"renamed": [{"Id": "r", "Type": "Audio"}]},
+    )
+    playlists.reconcile(
+        api,
+        state,
+        {"Audio"},
+        music_root=str(tmp_path),
+        resolver=_songs_resolver("f", "r"),
+    )
+    assert state.get_playlist_state("renamed")[1] == "Mix.m3u8"
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["r"]
+    assert state.get_playlist_state("failing") is None
+    assert _m3u8_names(tmp_path) == ["Mix.m3u8"]
+
+
+def test_a_playlist_that_leaves_its_side_gives_its_name_to_a_new_one(tmp_path):
+    """A playlist that is no longer one playlist of its side (mixed) gives
+    its name up, and a new playlist of its title takes the name; the state
+    whose file the new one now holds goes."""
+    state = FakeState()
+    _stored(tmp_path, state, "mixed", "Mix.m3u8", "m1", "m")
+    api = FakeApi(
+        playlist_list=[
+            _audio_playlist("Mix", "n1", playlist_id="new"),
+            _audio_playlist("Mix", "m2", playlist_id="mixed"),
+        ],
+        items_by_id={
+            "mixed": [{"Id": "m", "Type": "Audio"}, {"Id": "v", "Type": "Movie"}],
+            "new": [{"Id": "n", "Type": "Audio"}],
+        },
+    )
+    playlists.reconcile(
+        api,
+        state,
+        {"Audio"},
+        music_root=str(tmp_path),
+        resolver=_songs_resolver("m", "n"),
+    )
+    assert state.get_playlist_state("mixed") is None
+    assert state.get_playlist_state("new")[1] == "Mix.m3u8"
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["n"]
+    assert _m3u8_names(tmp_path) == ["Mix.m3u8"]
+
+
+def test_a_left_out_playlist_whose_file_a_new_one_took_leaves_its_state(tmp_path):
+    """A playlist the listing leaves out and a new one of its title in one
+    pass: the new one takes the name, and the state of the one left out,
+    whose file is the new one's now, goes without a request. Listed again
+    after all, it is written as "(2)"."""
+    state = FakeState()
+    _stored(tmp_path, state, "old", "Mix.m3u8", "o1", "o")
+    items = {
+        "old": [{"Id": "o", "Type": "Audio"}],
+        "new": [{"Id": "n", "Type": "Audio"}],
+    }
+    api = FakeApi(
+        playlist_list=[_audio_playlist("Mix", "n1", playlist_id="new")],
+        items_by_id=items,
+    )
+    resolver = _songs_resolver("o", "n")
+    playlists.reconcile(
+        api, state, {"Audio"}, music_root=str(tmp_path), resolver=resolver
+    )
+    assert api.asked == []
+    assert state.get_playlist_state("old") is None
+    assert state.get_playlist_state("new")[1] == "Mix.m3u8"
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["n"]
+
+    api = FakeApi(
+        playlist_list=[
+            _audio_playlist("Mix", "n1", playlist_id="new"),
+            _audio_playlist("Mix", "o1", playlist_id="old"),
+        ],
+        items_by_id=items,
+    )
+    playlists.reconcile(
+        api, state, {"Audio"}, music_root=str(tmp_path), resolver=resolver
+    )
+    assert state.get_playlist_state("new")[1] == "Mix.m3u8"
+    assert state.get_playlist_state("old")[1] == "Mix (2).m3u8"
+    assert _songs_in(tmp_path / "Mix.m3u8") == ["n"]
+    assert _songs_in(tmp_path / "Mix (2).m3u8") == ["o"]
+
+
 def test_forget_takes_the_file_and_the_state_of_a_gone_playlist(tmp_path):
     (tmp_path / "Gym.m3u8").write_text("#EXTM3U\n", encoding="utf-8")
     (tmp_path / "Other.m3u8").write_text("#EXTM3U\n", encoding="utf-8")
@@ -912,33 +1161,37 @@ def test_a_server_playlist_on_the_reserved_name_moves_off_it_and_leaves_the_view
         assert SONG_LINE in (root / moved).read_text(encoding="utf-8")
         assert (root / pl.DOWNLOADED_MUSIC_M3U8).read_text(encoding="utf-8") == view
     # No list was ever written over it: the old name is the playlist's copy.
-    root = tmp_path / "copy"
-    root.mkdir()
-    state = FakeState()
-    state.add_playlist_state(
-        "pl1", "Audio", pl.DOWNLOADED_MUSIC_M3U8, pl.reference_checksum("same")
-    )
-    pl.apply_one(
-        api,
-        state,
-        playlist,
-        {"Audio"},
-        str(root),
-        resolver=resolver,
-    )
-    (root / moved).rename(root / pl.DOWNLOADED_MUSIC_M3U8)
-    state.add_playlist_state(
-        "pl1", "Audio", pl.DOWNLOADED_MUSIC_M3U8, pl.reference_checksum("same")
-    )
-    pl.apply_one(
-        api,
-        state,
-        playlist,
-        {"Audio"},
-        str(root),
-        resolver=resolver,
-    )
-    assert sorted(p.name for p in root.glob("*.m3u8")) == [moved]
+    for run in ("reconcile", "apply_one"):
+        root = tmp_path / ("copy-" + run)
+        root.mkdir()
+        state = FakeState()
+        state.add_playlist_state(
+            "pl1", "Audio", pl.DOWNLOADED_MUSIC_M3U8, pl.reference_checksum("same")
+        )
+        pl.apply_one(
+            api,
+            state,
+            playlist,
+            {"Audio"},
+            str(root),
+            resolver=resolver,
+        )
+        (root / moved).rename(root / pl.DOWNLOADED_MUSIC_M3U8)
+        state.add_playlist_state(
+            "pl1", "Audio", pl.DOWNLOADED_MUSIC_M3U8, pl.reference_checksum("same")
+        )
+        if run == "reconcile":
+            pl.reconcile(api, state, {"Audio"}, str(root), resolver=resolver)
+        else:
+            pl.apply_one(
+                api,
+                state,
+                playlist,
+                {"Audio"},
+                str(root),
+                resolver=resolver,
+            )
+        assert sorted(p.name for p in root.glob("*.m3u8")) == [moved]
 
 
 def test_the_sweep_leaves_a_views_temporary_file_to_its_writer(tmp_path):
