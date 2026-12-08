@@ -75,10 +75,14 @@ def _stop_player_threads():
 
 
 def make_player(monkeypatch, url="http://s/stream"):
+    """A player whose Kodi has ``url`` as its file and reads as stopped, as
+    a player does by the time its stop is delivered. A test that delivers a
+    callback while Kodi plays says so (``kodi_plays``)."""
     api = RecordingApi()
     player = Player(api)  # type: ignore[arg-type]
     _players.append(player)
     monkeypatch.setattr(player, "getPlayingFile", lambda: url)
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
     monkeypatch.setattr(player, "getTime", lambda: 42.0)
     monkeypatch.setattr(player, "_start_ticker", lambda: None)
     return player, api
@@ -494,6 +498,7 @@ def test_the_next_generation_reports_the_play_kodi_goes_on_with(monkeypatch):
     assert api.calls[0][1]["PositionTicks"] == 420_000_000  # where Kodi is
     assert api.calls[0][1]["LiveStreamId"] == "ls1"
 
+    monkeypatch.setattr(new, "isPlaying", lambda: False)
     new.onPlayBackStopped()
     drain(new)
     assert api.calls[-1][0] == "stopped"
@@ -1489,3 +1494,118 @@ def test_a_plugin_url_that_is_not_kofins_claims_nothing(monkeypatch):
     drain(player)
     assert api.calls == []
     assert state.claim_play_item_of(SONG) is not None
+
+
+# --- callbacks Kodi delivers late ---------------------------------------------
+
+
+def kodi_plays(monkeypatch, player, path):
+    """Kodi plays ``path`` (nothing for "") when the next callback is
+    delivered."""
+    monkeypatch.setattr(player, "isPlaying", lambda: bool(path))
+    monkeypatch.setattr(player, "getPlayingFile", lambda: path)
+
+
+def test_a_song_that_gave_way_to_an_episode_leaves_the_episode_reported(
+    monkeypatch,
+):
+    """An episode started as a song ends: the album's next song starts, its
+    player stops for the episode, and the episode starts, and Kodi delivers
+    all three callbacks once it plays the episode. The song's start claims
+    the episode, and the song's stop and the episode's own start leave that
+    claim alone."""
+    player, api = make_player(monkeypatch)
+    song = "http://s/Audio/%s/stream.flac?static=true&playSessionId=ps1" % SONG
+    _queue_song()
+    kodi_plays(monkeypatch, player, song)
+    player.onPlayBackStarted()
+
+    episode = "http://s/Videos/e1/stream.mkv?static=true&playSessionId=pe"
+    queue_item(url=episode, Id="e1", Type="Episode", PlaySessionId="pe")
+    kodi_plays(monkeypatch, player, episode)
+    player.onPlayBackStarted()  # the next song's
+    player.onPlayBackStopped()  # the song player's
+    player.onPlayBackStarted()  # the episode's
+    drain(player)
+
+    assert player.current_item()["Id"] == "e1"
+    assert [(kind, data["ItemId"]) for kind, data in api.calls] == [
+        ("playing", SONG),
+        ("stopped", SONG),
+        ("playing", "e1"),
+    ]
+
+    kodi_plays(monkeypatch, player, "")
+    player.onPlayBackStopped()
+    drain(player)
+    assert [(kind, data["ItemId"]) for kind, data in api.calls][-1] == (
+        "stopped",
+        "e1",
+    )
+
+
+@pytest.mark.parametrize(
+    "callback", ["onPlayBackStopped", "onPlayBackEnded", "onPlayBackError"]
+)
+def test_a_playback_ends_only_once_kodi_no_longer_plays_its_file(monkeypatch, callback):
+    player, api = make_player(monkeypatch)
+    queue_item()
+    kodi_plays(monkeypatch, player, "http://s/stream")
+    player.onPlayBackStarted()
+
+    getattr(player, callback)()
+    drain(player)
+    assert player.current_item()["Id"] == "m1"
+    assert [kind for kind, _data in api.calls] == ["playing"]
+
+    kodi_plays(monkeypatch, player, "http://s/next")
+    getattr(player, callback)()
+    drain(player)
+    assert player.current_item() is None
+    assert [kind for kind, _data in api.calls] == ["playing", "stopped"]
+
+
+def test_a_file_played_again_is_a_playback_of_its_own(monkeypatch):
+    """A download played twice is one file, and its second play queues an
+    entry of its own: the first play's stop, delivered once the second has
+    started, leaves the first to end at the second's start."""
+    path = "/downloads/m1.mkv"
+    player, api = make_player(monkeypatch, url=path)
+    queue_item(url=path)
+    kodi_plays(monkeypatch, player, path)
+    player.onPlayBackStarted()
+
+    queue_item(url=path, PlaySessionId="ps2")
+    player.onPlayBackStopped()
+    player.onPlayBackStarted()
+    drain(player)
+
+    assert player.current_item()["PlaySessionId"] == "ps2"
+    assert [(kind, data["PlaySessionId"]) for kind, data in api.calls] == [
+        ("playing", "ps1"),
+        ("stopped", "ps1"),
+        ("playing", "ps2"),
+    ]
+
+
+def test_a_track_queued_ahead_is_held_by_the_url_kodi_named(monkeypatch):
+    """Kodi names a track it queued ahead by its plugin URL, not by the
+    stream its claim resolved, and a track played again on repeat queues an
+    entry for the item."""
+    player, api = make_player(monkeypatch, url=NATIVE_SONG)
+    kodi_plays(monkeypatch, player, NATIVE_SONG)
+    _queue_song()
+    player.onPlayBackStarted()
+    player.onPlayBackStopped()  # an earlier playback's
+    player.onPlayBackStarted()  # this one's again
+    drain(player)
+    assert [kind for kind, _data in api.calls] == ["playing"]
+
+    _queue_song(session="again")
+    player.onPlayBackStarted()
+    drain(player)
+    assert [(kind, data["PlaySessionId"]) for kind, data in api.calls] == [
+        ("playing", "ps1"),
+        ("stopped", "ps1"),
+        ("playing", "again"),
+    ]

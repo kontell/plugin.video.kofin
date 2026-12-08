@@ -383,6 +383,21 @@ def claim_play_item_of(item_id: str) -> Optional[dict[str, Any]]:
     return newest
 
 
+def is_play_item_queued(path: str, item_id: str = "") -> bool:
+    """Whether an entry waits for the file ``path``, or for ``item_id`` when
+    one is given: what claim_play_item or claim_play_item_of would take,
+    left in place."""
+    for entry_path in _queue_files():
+        item = _read_entry(entry_path)
+        if item is None:
+            continue
+        if _file_of(str(item.get("Path") or "")) == _file_of(path):
+            return True
+        if item_id and item.get("Id") == item_id:
+            return True
+    return False
+
+
 def _expire_play_items() -> None:
     """Drop entries older than the TTL (see PLAY_QUEUE_TTL_SECONDS), except one
     that names a live stream, which only close_stale_live_streams drops."""
