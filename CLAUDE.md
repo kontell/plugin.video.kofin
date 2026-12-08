@@ -1170,6 +1170,14 @@ What remains is kofin's own:
   `pause()` sent then never returns.
   Both are deadlocks with no recovery but a force-stop; `tests/unit/test_player_bindings.py`
   refuses either call.
+- **A player callback is read against the claim, not against what plays when it arrives.** Kodi
+  delivers the Player's callbacks when the service thread next waits, so a song's gapless
+  successor, PAPlayer's stop and an episode's start can all arrive once the episode plays. A
+  stop, an end or an error delivered while Kodi plays the file the claim was taken for is an
+  earlier playback's (a player reads stopped before it calls one back), and a start delivered
+  then, with no other entry queued for that file, is the claimed playback's own
+  (`Player._claim_playing`, `_started_again`). Read against what played, the song's start
+  claimed the episode, its stop ended it, and the episode went unreported for its whole length.
 - **"Recently added albums" asks `/Items/Latest`, never albums sorted by `DateCreated`** — an
   album's DateCreated is when the scanner last created its row, and a rescan re-creates rows in
   folder order (`docs/dynamic-libraries-plan.md` §3).

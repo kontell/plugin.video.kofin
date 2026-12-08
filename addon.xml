@@ -107,7 +107,8 @@
     <description lang="zh_CN">播放来自 Jellyfin 服务器的电影、电视剧和音乐。</description>
     <description lang="zh_TW">播放 Jellyfin 伺服器上的電影、影集與音樂。</description>
     <news>v1.0.3
-- Playlists made or changed in Jellyfin reach Kodi without a library update.</news>
+- Playlists made or changed in Jellyfin reach Kodi without a library update.
+- A video started just as a song ends shows as playing in Jellyfin.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>

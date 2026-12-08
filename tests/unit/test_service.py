@@ -1403,7 +1403,7 @@ def test_a_rows_change_waits_on_this_generations_playback_of_it():
     change = json.dumps({"file": play_path(item_id), "playcount": 1})
 
     service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
-    service.player._take_up({"Id": item_id})  # of no known length
+    service.player._take_up({"Id": item_id}, play_path(item_id))  # of no known length
     service.onNotification("xbmc", "Files.OnPlayCountChanged", change)
 
     assert [edit.end for edit in queued] == [None, service.player._end]
