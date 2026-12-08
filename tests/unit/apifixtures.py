@@ -428,6 +428,11 @@ def worker(store, server, selected, monkeypatch, feed=None):
     # Listing a library again for new fields has its own tests.
     w.stale_listings = lambda: []
     w._held_userdata = {}
+    w._playlists_due = False
+    w._playlists_check = False
+    w._playlists_named = set()
+    w._subscription_etags = {}
+    w._pass_settling = False
     w.arrivals = announce.Arrivals()
     w._queue = queue.Queue()
     w._woken = threading.Event()

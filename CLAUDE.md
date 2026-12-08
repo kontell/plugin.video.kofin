@@ -130,7 +130,25 @@ What remains is kofin's own:
   for *other* names. Seeding it with our own stem made every membership rewrite pick
   `Name (2).m3u8` and ping-pong; recomputing the stem when the base name is not yet
   reserved renames `Name (2).m3u8` onto whoever owns `Name.m3u8`. `apply_one` and
-  `reconcile` both go through `assign_playlist_filename`.
+  `reconcile` both go through `assign_playlist_filename`. In `reconcile` the names the
+  rewrites keep are claimed before any playlist is named (`_claim_kept_names`), each
+  playlist giving its own claim back just before it is written, so neither a new playlist
+  nor a renamed one named first takes one. A renamed playlist's old file goes once every
+  playlist is named, and only while no other playlist of the pass holds that name: two
+  playlists that swap titles otherwise remove each other's new file.
+- **Playlists follow the server between enumerations** (`Library.playlists_pass`). The
+  change feed carries no playlist, so every catch-up is followed by one listing of the
+  playlists (`check_playlists`), and a playlist whose Etag still holds is not read: the
+  Etag is its save date, which every add, removal, move and rename moves. A file written
+  short (an item Kodi has no row of) stores no checksum, so that playlist is read at every
+  check. The websocket names a playlist on each save; one this Kodi holds a file of or is
+  subscribed to is written by the playlists stage and asks no catch-up, and a new one asks
+  the catch-up whose check finds it. The stage waits while the pass settles
+  (`_pass_settling`): the songs a playlist names are often new in the same change. A
+  playlist a listing leaves out leaves Kodi on the server's 404 for it, or when a new
+  playlist of its title takes its name in the same pass, and then its state goes without a
+  request; a listed one leaves once it is no playlist of a synced side (mixed, or of a side
+  not synced), and an empty one keeps an empty file.
 - Reference checksums have exactly one spelling: `policy.reference_checksum`. Never inline
   `"|plugin"`; the playlist state compares through it, and two comparators once agreed with
   each other while both being wrong.
