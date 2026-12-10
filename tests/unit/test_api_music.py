@@ -367,33 +367,37 @@ def test_an_artist_joined_to_a_pass_stopped_before_it_is_still_owed(
     assert composer_row(kodi)["description"] == "About the band"
 
 
+@pytest.mark.parametrize(
+    "name, spelled", [("Kömponist", "KÖMPONIST"), ("Straße", "STRASSE")]
+)
 def test_an_artist_kodi_names_in_another_case_outside_ascii_is_joined(
-    store, backend, kodi
+    store, backend, kodi, name, spelled
 ):
     """Kodi names a row after the songs' tags, which can spell an artist in
     another case than the server's artist item. Outside ASCII, Kodi's name
     filter misses such a row, and the artists of the crediting album's songs,
-    compared casefolded, find it."""
+    compared casefolded, find it: a name whose casefold is ASCII (Straße)
+    included."""
     items = album_bundle(songs=2)
     items[1]["ArtistItems"] = [
         {"Name": "Band", "Id": ARTIST},
-        {"Name": "Kömponist", "Id": COMPOSER},
+        {"Name": name, "Id": COMPOSER},
     ]
-    store.publish(items + [artist(COMPOSER, "Kömponist")], library=LIB)
+    store.publish(items + [artist(COMPOSER, name)], library=LIB)
     backend.reconcile()
     assert store.mapping(COMPOSER).kodi_id is None
     kodi.calls.clear()
-    tagged = [{"Name": "Band", "Id": ARTIST}, {"Name": "KÖMPONIST", "Id": COMPOSER}]
+    tagged = [{"Name": "Band", "Id": ARTIST}, {"Name": spelled, "Id": COMPOSER}]
     store.publish(
         [
-            dict(item, ArtistItems=tagged, Artists=["Band", "KÖMPONIST"])
+            dict(item, ArtistItems=tagged, Artists=["Band", spelled])
             for item in items
             if item["Type"] == "Audio"
         ]
     )
     backend.reconcile()
     assert not store.pending()
-    (row,) = (r for r in kodi.artists.values() if r["artist"] == "KÖMPONIST")
+    (row,) = (r for r in kodi.artists.values() if r["artist"] == spelled)
     assert row["description"] == "About the band"
     assert store.mapping(COMPOSER).kodi_id == row["artistid"]
     album_dir = paths.music_dir(store.namespace, LIB, ALBUM)

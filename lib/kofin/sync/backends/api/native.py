@@ -1420,7 +1420,9 @@ class Native:
         name = record.item.get("Name")
         rows = self.readback.named_artists(record.library, name)
         key = artist_key(name)
-        if not rows and not key.isascii():
+        # The name itself, not its key: casefolding takes some names outside
+        # ASCII into it (Straße to strasse), which the filter still misses.
+        if not rows and not (name or "").isascii():
             for album in albums:
                 if (record.library, album) not in listed:
                     listed[(record.library, album)] = self.readback.directory_artists(
