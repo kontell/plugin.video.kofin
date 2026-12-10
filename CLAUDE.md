@@ -973,9 +973,11 @@ What remains is kofin's own:
   the row from the tags of the songs it scans. Settled that way, an artist whose own album
   arrived a pass after it kept no fanart, thumb or biography until a Repair. The pass's
   pending albums and the directories its scans listed bring the artists they credit back,
-  each asked for by its name alone (`Readback.named_artists`): a miss is the usual answer,
-  and `Readback.artist` lists the library's artists on one. A joined artist is pending
-  before the albums are acknowledged, so a pass stopped between the two still owes it.
+  each asked for by its name (`Readback.named_artists`), and a name outside ASCII the filter
+  misses among the artists of the crediting albums' songs (`Readback.directory_artists`),
+  compared casefolded: never by the library's listing, since a miss is the usual answer and
+  `Readback.artist` lists the library's artists on one. A joined artist is pending before
+  the albums are acknowledged, so a pass stopped between the two still owes it.
 - **A first import is not a repair write.** The pass after every complete enumeration runs
   as a repair, and repair re-sends a row whose acknowledged hash moved; a row with no
   acknowledgement was just filed by the scanner from this very listing, so a matching one

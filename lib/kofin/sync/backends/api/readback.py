@@ -784,6 +784,18 @@ class Readback:
             if artist_key(row.get("artist") or row.get("label")) == key
         ]
 
+    def directory_artists(self, library: str, folder: str) -> list[dict[str, Any]]:
+        """The artist rows of one music directory's songs: Kodi's path rule
+        for artists reads the songs' own artists, not their album artists."""
+        return self._paged(
+            KINDS["MusicArtist"],
+            {
+                "properties": properties("MusicArtist", self.features, minimal=True),
+                "albumartistsonly": False,
+                "filter": self._path_filter(paths.music_dir(self.key, library, folder)),
+            },
+        )
+
     def album_folders(self, albumid: int) -> set[tuple[str, str]]:
         """The (library, directory) pairs of every song of ours Kodi files
         under an album row."""

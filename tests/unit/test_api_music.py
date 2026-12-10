@@ -367,12 +367,53 @@ def test_an_artist_joined_to_a_pass_stopped_before_it_is_still_owed(
     assert composer_row(kodi)["description"] == "About the band"
 
 
-def test_an_artist_kodi_still_has_no_row_of_stays_settled(store, backend, kodi):
-    """An album of the pass that credits an artist Kodi still lists no row
-    of leaves the artist as it was settled: nothing to plan, nothing sent."""
+def test_an_artist_kodi_names_in_another_case_outside_ascii_is_joined(
+    store, backend, kodi
+):
+    """Kodi names a row after the songs' tags, which can spell an artist in
+    another case than the server's artist item. Outside ASCII, Kodi's name
+    filter misses such a row, and the artists of the crediting album's songs,
+    compared casefolded, find it."""
     items = album_bundle(songs=2)
-    items[1]["ArtistItems"] = BAND_AND_COMPOSER
-    store.publish(items + [artist(COMPOSER, COMPOSER_NAME)], library=LIB)
+    items[1]["ArtistItems"] = [
+        {"Name": "Band", "Id": ARTIST},
+        {"Name": "Kömponist", "Id": COMPOSER},
+    ]
+    store.publish(items + [artist(COMPOSER, "Kömponist")], library=LIB)
+    backend.reconcile()
+    assert store.mapping(COMPOSER).kodi_id is None
+    kodi.calls.clear()
+    tagged = [{"Name": "Band", "Id": ARTIST}, {"Name": "KÖMPONIST", "Id": COMPOSER}]
+    store.publish(
+        [
+            dict(item, ArtistItems=tagged, Artists=["Band", "KÖMPONIST"])
+            for item in items
+            if item["Type"] == "Audio"
+        ]
+    )
+    backend.reconcile()
+    assert not store.pending()
+    (row,) = (r for r in kodi.artists.values() if r["artist"] == "KÖMPONIST")
+    assert row["description"] == "About the band"
+    assert store.mapping(COMPOSER).kodi_id == row["artistid"]
+    album_dir = paths.music_dir(store.namespace, LIB, ALBUM)
+    assert any(
+        (params.get("filter") or {}).get("value") == album_dir
+        for params in methods(kodi, "AudioLibrary.GetArtists")
+    )
+
+
+@pytest.mark.parametrize("name", [COMPOSER_NAME, "Ä" + COMPOSER_NAME[1:]])
+def test_an_artist_kodi_still_has_no_row_of_stays_settled(store, backend, kodi, name):
+    """An album of the pass that credits an artist Kodi still lists no row
+    of leaves the artist as it was settled: nothing to plan, nothing sent,
+    and no listing of the library's artists read for it."""
+    items = album_bundle(songs=2)
+    items[1]["ArtistItems"] = [
+        {"Name": "Band", "Id": ARTIST},
+        {"Name": name, "Id": COMPOSER},
+    ]
+    store.publish(items + [artist(COMPOSER, name)], library=LIB)
     backend.reconcile()
     settled = store.mapping(COMPOSER)
     assert settled.kodi_id is None
@@ -382,9 +423,8 @@ def test_an_artist_kodi_still_has_no_row_of_stays_settled(store, backend, kodi):
     assert not store.pending()
     assert store.mapping(COMPOSER) == settled
     assert not methods(kodi, "AudioLibrary.SetArtistDetails")
-    # Asked for by its name, and nothing else read for it.
     assert any(
-        COMPOSER_NAME in str(params.get("filter"))
+        name in str(params.get("filter"))
         for params in methods(kodi, "AudioLibrary.GetArtists")
     )
     assert _music_listings(kodi, store) == []

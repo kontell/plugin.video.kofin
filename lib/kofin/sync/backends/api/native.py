@@ -28,7 +28,7 @@ from . import capabilities, metadata, paths, progress, removal
 from .kinds import MUSIC_FIRST, ORDER, rpc, rpc_batch
 from .musicpass import MusicPass
 from .patch import PRELOAD_ALL_MAPPINGS, Applier
-from .readback import Readback
+from .readback import Readback, artist_key
 from .records import PayloadWindow, Record
 from .store import Entry, PendingWork, Placements, Store
 
@@ -1349,42 +1349,40 @@ class Native:
         for library, folder in self.music.rescanned:
             if folder != "*":
                 albums.setdefault(library, set()).add(folder)
-        # Artist id -> the libraries whose albums of the pass credit it, read
-        # from the payloads the applier's own check reads (MusicPass.credited).
-        credits: dict[str, set[str]] = {}
+        # Artist id -> the (library, album) pairs of the pass that credit it,
+        # read from the payloads the applier's own check reads
+        # (MusicPass.credited).
+        credits: dict[str, set[tuple[str, str]]] = {}
         for library, album_ids in sorted(albums.items()):
             items = self.music.album_items(library)
             for album_id in sorted(album_ids):
                 for artist_id in metadata.credited_artists(items.get(album_id) or {}):
                     if artist_id not in upserts:
-                        credits.setdefault(artist_id, set()).add(library)
+                        credits.setdefault(artist_id, set()).add((library, album_id))
         if not credits:
             return
         entries.preload(credits)
-        settled: dict[str, str] = {}
+        # Artist id -> the albums of the pass in its own library that credit it.
+        settled: dict[str, list[str]] = {}
         for item_id, mapping in self.store.mappings_of(sorted(credits)).items():
             entry = entries.get(item_id)
-            if (
-                mapping.kodi_id is None
-                and entry is not None
-                and entry.kind == "MusicArtist"
-                and entry.library in credits[item_id]
-            ):
-                settled[item_id] = entry.library
+            if mapping.kodi_id is not None or entry is None:
+                continue
+            crediting = sorted(
+                album for library, album in credits[item_id] if library == entry.library
+            )
+            if entry.kind == "MusicArtist" and crediting:
+                settled[item_id] = crediting
         if not settled:
             return
         joined: dict[str, Record] = {}
+        listed: dict[tuple[str, str], list[dict[str, Any]]] = {}
         records = self.store.records(
             kind="MusicArtist", item_ids=sorted(settled), payloads=False
         )
         for record in self.payloads.walk(records.values()):
             try:
-                # By the name alone: a miss is the usual answer here, and
-                # Readback.artist lists the library's artists on a miss.
-                named = self.readback.named_artists(
-                    record.library, record.item.get("Name")
-                )
-                found = len(named) == 1
+                found = self._lists_artist(record, settled[record.item_id], listed)
             except InterruptedError:
                 raise
             except Exception as error:
@@ -1405,6 +1403,36 @@ class Native:
         upserts.update(joined)
         # The applier looks each up by its name too.
         self._look_up({i: (r.kind, r.library) for i, r in upserts.items()})
+
+    def _lists_artist(
+        self,
+        record: Record,
+        albums: list[str],
+        listed: dict[tuple[str, str], list[dict[str, Any]]],
+    ) -> bool:
+        """Whether Kodi holds exactly one artist row of the record's name,
+        found without a listing of the library: a miss is the usual answer
+        here, and Readback.artist lists the library's artists on one. The
+        name filter matches the name in any ASCII case; a name outside ASCII
+        that it misses is looked for among the artists of the songs of the
+        crediting ``albums``, compared casefolded, and ``listed`` keeps each
+        album's for the pass's other artists."""
+        name = record.item.get("Name")
+        rows = self.readback.named_artists(record.library, name)
+        key = artist_key(name)
+        if not rows and not key.isascii():
+            for album in albums:
+                if (record.library, album) not in listed:
+                    listed[(record.library, album)] = self.readback.directory_artists(
+                        record.library, album
+                    )
+            rows = [
+                row
+                for album in albums
+                for row in listed[(record.library, album)]
+                if artist_key(row.get("artist") or row.get("label")) == key
+            ]
+        return len({row.get("artistid") for row in rows}) == 1
 
     def _plan_music(
         self,
