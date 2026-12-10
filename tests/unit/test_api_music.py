@@ -257,6 +257,139 @@ def test_an_artist_whose_album_is_not_filed_yet_waits_for_its_row(
     assert store.mapping(ARTIST).kodi_id == row["artistid"]
 
 
+# A composer the album credits beside the band; whether a song of ours names
+# it decides whether Kodi has a row of its name.
+COMPOSER = "a7" * 16
+COMPOSER_NAME = "Act " + COMPOSER[:2]
+BAND_AND_COMPOSER = [
+    {"Name": "Band", "Id": ARTIST},
+    {"Name": COMPOSER_NAME, "Id": COMPOSER},
+]
+
+
+def composer_row(kodi):
+    return next(
+        (row for row in kodi.artists.values() if row["artist"] == COMPOSER_NAME),
+        None,
+    )
+
+
+def named_by_songs(items):
+    """The bundle's songs crediting the composer beside the band."""
+    return [
+        dict(
+            item,
+            ArtistItems=BAND_AND_COMPOSER,
+            Artists=["Band", COMPOSER_NAME],
+        )
+        for item in items
+        if item["Type"] == "Audio"
+    ]
+
+
+def test_an_artist_settled_without_a_row_is_patched_by_the_scan_that_names_it(
+    store, backend, kodi
+):
+    """An artist an album credits but no song of ours names has no row in
+    Kodi and is settled without one. The songs that later name it are
+    scanned in a pass that has no reason of its own to plan the artist, whose
+    payload has not moved: it joins that pass once Kodi lists its row."""
+    items = album_bundle(songs=2)
+    items[1]["ArtistItems"] = BAND_AND_COMPOSER
+    store.publish(items + [artist(COMPOSER, COMPOSER_NAME)], library=LIB)
+    backend.reconcile()
+    assert not store.pending()
+    assert composer_row(kodi) is None
+    assert store.mapping(COMPOSER).kodi_id is None
+    kodi.calls.clear()
+    store.publish(named_by_songs(items))
+    backend.reconcile()
+    assert not store.pending()
+    row = composer_row(kodi)
+    assert row is not None
+    assert row["description"] == "About the band"
+    assert row["art"]["fanart"].endswith("/Images/Backdrop/0?tag=ab")
+    assert store.mapping(COMPOSER).kodi_id == row["artistid"]
+    # Looked up by its name: no listing of the library's artists.
+    assert not [m for m, _ in _music_listings(kodi, store) if m.endswith("Artists")]
+
+
+def test_an_artist_settled_without_a_row_is_patched_once_an_album_credits_it(
+    store, backend, kodi
+):
+    """An artist no album credits is settled without a row even where its
+    songs gave Kodi one. An album that comes to credit it is planned without
+    a scan, its songs' tags being unchanged, and takes the artist with it."""
+    items = album_bundle(songs=2)
+    songs = named_by_songs(items)
+    store.publish(items[:2] + songs + [artist(COMPOSER, COMPOSER_NAME)], library=LIB)
+    backend.reconcile()
+    assert not store.pending()
+    assert composer_row(kodi)["description"] == ""
+    assert store.mapping(COMPOSER).kodi_id is None
+    kodi.music_scanned.clear()
+    store.publish([dict(items[1], ArtistItems=BAND_AND_COMPOSER)])
+    backend.reconcile()
+    assert not store.pending()
+    assert not kodi.music_scanned
+    row = composer_row(kodi)
+    assert row["description"] == "About the band"
+    assert store.mapping(COMPOSER).kodi_id == row["artistid"]
+
+
+def test_an_artist_joined_to_a_pass_stopped_before_it_is_still_owed(
+    store, backend, kodi
+):
+    """Albums are acknowledged before artists are planned: a pass stopped
+    between the two leaves the artist pending, since nothing of the next
+    pass would bring it back."""
+    items = album_bundle(songs=2)
+    items[1]["ArtistItems"] = BAND_AND_COMPOSER
+    store.publish(items + [artist(COMPOSER, COMPOSER_NAME)], library=LIB)
+    backend.reconcile()
+    store.publish(named_by_songs(items) + [dict(items[1], Overview="New notes")])
+    applying = backend.progress.applying
+
+    def stop_at_artists(kind, total):
+        if kind == "MusicArtist":
+            backend.abort = lambda: True
+        applying(kind, total)
+
+    backend.progress.applying = stop_at_artists
+    with pytest.raises(InterruptedError):
+        backend.reconcile()
+    assert store.state(ALBUM).status == "applied"
+    assert store.state(COMPOSER).status == "pending"
+    backend.progress.applying = applying
+    backend.abort = lambda: False
+    backend.reconcile()
+    assert not store.pending()
+    assert composer_row(kodi)["description"] == "About the band"
+
+
+def test_an_artist_kodi_still_has_no_row_of_stays_settled(store, backend, kodi):
+    """An album of the pass that credits an artist Kodi still lists no row
+    of leaves the artist as it was settled: nothing to plan, nothing sent."""
+    items = album_bundle(songs=2)
+    items[1]["ArtistItems"] = BAND_AND_COMPOSER
+    store.publish(items + [artist(COMPOSER, COMPOSER_NAME)], library=LIB)
+    backend.reconcile()
+    settled = store.mapping(COMPOSER)
+    assert settled.kodi_id is None
+    kodi.calls.clear()
+    store.publish([dict(items[1], Overview="New notes")])
+    backend.reconcile()
+    assert not store.pending()
+    assert store.mapping(COMPOSER) == settled
+    assert not methods(kodi, "AudioLibrary.SetArtistDetails")
+    # Asked for by its name, and nothing else read for it.
+    assert any(
+        COMPOSER_NAME in str(params.get("filter"))
+        for params in methods(kodi, "AudioLibrary.GetArtists")
+    )
+    assert _music_listings(kodi, store) == []
+
+
 def test_metadata_change_rescans_only_that_album_and_keeps_ids(store, backend, kodi):
     store.publish(
         album_bundle(songs=2) + album_bundle(ALBUM2, ARTIST2, 2, "u"), library=LIB
