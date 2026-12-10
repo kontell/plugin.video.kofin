@@ -1,6 +1,7 @@
 v1.0.3
 - Playlists made or changed in Jellyfin reach Kodi without a library update.
 - A video started just as a song ends shows as playing in Jellyfin.
+- Artists whose albums arrive later get their artwork and biography.
 
 v1.0.2
 - A long sync no longer undoes watched marks changed elsewhere in the meantime.

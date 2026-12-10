@@ -108,7 +108,8 @@
     <description lang="zh_TW">播放 Jellyfin 伺服器上的電影、影集與音樂。</description>
     <news>v1.0.3
 - Playlists made or changed in Jellyfin reach Kodi without a library update.
-- A video started just as a song ends shows as playing in Jellyfin.</news>
+- A video started just as a song ends shows as playing in Jellyfin.
+- Artists whose albums arrive later get their artwork and biography.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>
