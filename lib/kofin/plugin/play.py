@@ -118,7 +118,9 @@ def tempo_route(
     (``state.syncplay_tempo``), every video item goes through inputstream.tempo
     so the scheduler can nudge it; the claim carries the same route so the
     service knows the playback is nudgeable. Audio never does: PAPlayer has its
-    own choreography and the group converges it on commands.
+    own choreography and the group converges it on commands. Nor does a disc
+    image played whole: the add-on reads it through ffmpeg as one file, not as
+    a disc, so the group converges it on commands as well.
 
     The player queue is sized here too, for the route rather than the session:
     the shortened one for a direct route, and at least the segment duration for
@@ -136,6 +138,8 @@ def tempo_route(
     group (the add-on applies the rate where Kodi reads from that buffer).
     """
     if item.get("Type") in AUDIO_TYPES or play_method not in TEMPO_METHODS:
+        return None
+    if source is not None and play_method != "Transcode" and is_disc_image(source):
         return None
     session = state.syncplay_tempo()
     path = session.get("file")
@@ -202,12 +206,18 @@ def pick_media_source(
     return sources[0]
 
 
+def is_disc_image(source: JsonDict) -> bool:
+    """Whether the source is a disc image (an ISO), which Kodi plays as a disc."""
+    return source.get("VideoType") == "Iso"
+
+
 def stream_url(
     server: str,
     item: JsonDict,
     source: JsonDict,
     device_id: str,
     play_session_id: str,
+    server_stream: bool = False,
 ) -> Tuple[str, str]:
     """(url, play method) for a MediaSource; raises on unplayable.
 
@@ -217,6 +227,10 @@ def stream_url(
     TranscodingInfo (IsVideoDirect/IsAudioDirect), not from this value, so
     reporting a stream copy as DirectStream here buys nothing and costs the
     session-close and drift-correction paths their signal.
+
+    ``server_stream`` is a play that asked for a stream the server makes (the
+    transcode context item, Force transcode or Force remux); only a disc image
+    reads it, since every other source follows PlaybackInfo's answer.
     """
     # A live channel never takes the static branch, whatever the source
     # claims to support: /stream?static=true of an infinite stream hands
@@ -237,25 +251,21 @@ def stream_url(
         and path.startswith(("http://", "https://"))
     ):
         return path, "DirectPlay"
+    # A disc image is handed over whole as `.iso`, whatever PlaybackInfo
+    # answers: Kodi opens a URL with that extension through its disc player
+    # (menus, titles, the Blu-ray layers), and the server serves an image
+    # statically under any extension. Named after its probed container, Kodi
+    # demuxes the raw image as one file; and an image the server could not
+    # probe has no video codec, matches no direct-play profile, and is
+    # answered with a transcode its ffmpeg cannot open.
+    if not live and not server_stream and is_disc_image(source):
+        return _static_url(server, item, source, ".iso", device_id, play_session_id)
     if not live and (
         source.get("SupportsDirectPlay") or source.get("SupportsDirectStream")
     ):
-        kind = "Audio" if item.get("Type") in AUDIO_TYPES else "Videos"
         container = (source.get("Container") or "").split(",")[0]
         suffix = ".%s" % container if container else ""
-        url = (
-            "%s/%s/%s/stream%s?static=true&mediaSourceId=%s&deviceId=%s&playSessionId=%s"
-            % (
-                server,
-                kind,
-                item.get("Id", ""),
-                suffix,
-                source.get("Id", ""),
-                device_id,
-                play_session_id,
-            )
-        )
-        return url, "DirectStream"
+        return _static_url(server, item, source, suffix, device_id, play_session_id)
     transcoding_url = source.get("TranscodingUrl")
     if transcoding_url:
         return server + transcoding_url, "Transcode"
@@ -264,18 +274,45 @@ def stream_url(
     )
 
 
+def _static_url(
+    server: str,
+    item: JsonDict,
+    source: JsonDict,
+    suffix: str,
+    device_id: str,
+    play_session_id: str,
+) -> Tuple[str, str]:
+    kind = "Audio" if item.get("Type") in AUDIO_TYPES else "Videos"
+    url = (
+        "%s/%s/%s/stream%s?static=true&mediaSourceId=%s&deviceId=%s&playSessionId=%s"
+        % (
+            server,
+            kind,
+            item.get("Id", ""),
+            suffix,
+            source.get("Id", ""),
+            device_id,
+            play_session_id,
+        )
+    )
+    return url, "DirectStream"
+
+
 def mime_for(source: JsonDict, play_method: str) -> str:
     """The MIME type to hand Kodi for the resolved stream.
 
     A transcode is only HLS when the server says so. The music transcoding
     profile is plain http (``TranscodingSubProtocol: "http"``), and labelling
     that stream as an HLS playlist makes Kodi try to parse the audio as m3u8;
-    it gets the transcoded container's type instead.
+    it gets the transcoded container's type instead. A disc image has none:
+    its probed container is the stream inside the disc, not the image.
     """
     if play_method == "Transcode":
         if (source.get("TranscodingSubProtocol") or "hls").lower() == "hls":
             return HLS_MIME
         container = source.get("TranscodingContainer") or ""
+    elif is_disc_image(source):
+        return ""
     else:
         container = (source.get("Container") or "").split(",")[0]
     return MIME_BY_CONTAINER.get(container.lower(), "")
@@ -759,7 +796,12 @@ def play(request: Request) -> None:
         source = pick_media_source(sources, wanted_source)
         play_session_id = info.get("PlaySessionId", "")
         url, method = stream_url(
-            api.server, item, source, creds.device_id, play_session_id
+            api.server,
+            item,
+            source,
+            creds.device_id,
+            play_session_id,
+            server_stream=transcode or config.force_transcode or config.force_remux,
         )
         is_audio = item.get("Type") in AUDIO_TYPES
         is_live = item.get("Type") == "TvChannel" or bool(
@@ -800,10 +842,11 @@ def play(request: Request) -> None:
     # member's position off that rather than off session time.
     route = tempo_route(item, method, source, live=is_live)
     LOG.info(
-        "play %s via %s%s%s",
+        "play %s via %s%s%s%s",
         item_id,
         method,
         " (live)" if is_live else "",
+        " (disc image)" if method != "Transcode" and is_disc_image(source) else "",
         " (tempo)" if route else "",
     )
     # A resume point on the *resolved* item overrides the choice the user made
