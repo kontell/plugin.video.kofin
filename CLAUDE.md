@@ -331,6 +331,14 @@ What remains is kofin's own:
   or an item the catalogue does not place, looks for the albums whose payload's `ParentId` it
   is, asks for them and their songs inside their library, and removes what is not listed, on
   the websocket's path and the catch-up's alike.
+- **A new artist is placed by what credits it** (`Library._crediting_library`). Jellyfin
+  makes an artist from its songs' tags, often after the album is filed (a metadata fix on the
+  server does it), and files it under no library folder: KofinSyncQueue names no library for
+  it, its ancestors are empty, and an `/Items` query by `Ids` returns it under every
+  `ParentId`, a movies library's included. Dropped, it reached the catalogue only through a
+  complete listing, and Kodi's row of its name stayed without art or biography. So an artist
+  the ancestor walk cannot place goes to the first selected music library with an album or
+  song that credits it (`ArtistIds`), the order a complete listing takes.
 - **The music provider hands over a complete listing or none, and never fails.** Kodi scans
   whatever rows reached it before a listing failed, however it failed, and `RetrieveMusicInfo`
   removes every song on the path first: a failed listing, an exception reaching `dispatch`
