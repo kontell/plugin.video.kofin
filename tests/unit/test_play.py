@@ -200,11 +200,88 @@ def test_stream_url_infinite_source_without_transcode_raises():
         )
 
 
+BLURAY_ISO = {
+    "Id": "src1",
+    "VideoType": "Iso",
+    "IsoType": "BluRay",
+    "Container": "iso",
+    "SupportsDirectPlay": False,
+    "SupportsDirectStream": False,
+    "TranscodingUrl": "/videos/m1/master.m3u8?x=1",
+}
+
+
+def test_stream_url_a_disc_image_is_handed_over_whole_as_iso():
+    # The server answers an image it could not probe with a transcode its
+    # ffmpeg cannot open; Kodi plays the image itself, as a disc, from an
+    # .iso URL the server serves statically.
+    url, method = play.stream_url(
+        SERVER, {"Type": "Movie", "Id": "m1"}, BLURAY_ISO, "dev1", "ps1"
+    )
+    assert method == "DirectStream"
+    assert url == (
+        "http://s:8096/Videos/m1/stream.iso"
+        "?static=true&mediaSourceId=src1&deviceId=dev1&playSessionId=ps1"
+    )
+
+
+def test_stream_url_a_probed_disc_image_is_still_named_iso():
+    # A DVD image probes to the stream inside it; named after that, Kodi
+    # demuxes the raw image as one file instead of opening the disc.
+    url, _method = play.stream_url(
+        SERVER,
+        {"Type": "Movie", "Id": "m1"},
+        {
+            "Id": "src1",
+            "VideoType": "Iso",
+            "IsoType": "Dvd",
+            "Container": "mpeg",
+            "SupportsDirectPlay": True,
+        },
+        "dev1",
+        "ps1",
+    )
+    assert url.startswith("http://s:8096/Videos/m1/stream.iso?static=true&")
+
+
+def test_stream_url_a_disc_image_asked_of_the_server_follows_playbackinfo():
+    url, method = play.stream_url(
+        SERVER,
+        {"Type": "Movie", "Id": "m1"},
+        BLURAY_ISO,
+        "dev1",
+        "ps1",
+        server_stream=True,
+    )
+    assert method == "Transcode"
+    assert url == "http://s:8096/videos/m1/master.m3u8?x=1"
+
+
+def test_stream_url_server_stream_leaves_other_sources_alone():
+    url, method = play.stream_url(
+        SERVER,
+        {"Type": "Movie", "Id": "m1"},
+        {"Id": "src1", "SupportsDirectPlay": True, "Container": "mkv"},
+        "dev1",
+        "ps1",
+        server_stream=True,
+    )
+    assert method == "DirectStream"
+    assert url.startswith("http://s:8096/Videos/m1/stream.mkv?")
+
+
 def test_mime_for():
     assert play.mime_for({"Container": "mkv"}, "DirectStream") == "video/x-matroska"
     assert play.mime_for({"Container": "mkv,mp4"}, "DirectStream") == "video/x-matroska"
     assert play.mime_for({"Container": "anything"}, "Transcode") == play.HLS_MIME
     assert play.mime_for({"Container": "unknown"}, "DirectStream") == ""
+
+
+def test_mime_for_a_disc_image_is_none():
+    # The probed container is the stream inside the disc, not the image.
+    image = {"VideoType": "Iso", "Container": "ts"}
+    assert play.mime_for(image, "DirectStream") == ""
+    assert play.mime_for(image, "Transcode") == play.HLS_MIME
 
 
 def test_mime_for_http_transcode_is_not_hls():
@@ -679,7 +756,7 @@ def test_play_mediasourceid_selects_that_source(resume_env, monkeypatch):
     }
     chosen = []
 
-    def capture_stream_url(server, item, source, device_id, play_session_id):
+    def capture_stream_url(server, item, source, device_id, play_session_id, **_):
         chosen.append(source.get("Id"))
         return ("http://s/stream", "DirectStream")
 
@@ -698,7 +775,7 @@ def test_play_without_mediasourceid_uses_first_source(resume_env, monkeypatch):
     }
     chosen = []
 
-    def capture_stream_url(server, item, source, device_id, play_session_id):
+    def capture_stream_url(server, item, source, device_id, play_session_id, **_):
         chosen.append(source.get("Id"))
         return ("http://s/stream", "DirectStream")
 
@@ -758,6 +835,32 @@ def _transcoding_source(resume_env, monkeypatch, **overrides):
 
     monkeypatch.setattr(api, "playback_info", playback_info)
     return api
+
+
+def test_a_disc_image_resolves_to_the_whole_image(resume_env, monkeypatch):
+    _transcoding_source(resume_env, monkeypatch, VideoType="Iso", Container="iso")
+    run_play({"id": "ep1"}, resume=False)
+    assert resume_env["li"].path.startswith(
+        "http://s:8096/Videos/ep1/stream.iso?static=true&"
+    )
+
+
+@pytest.mark.parametrize(
+    "params, setting",
+    [
+        ({"transcode": "1", "bitrate": "3"}, None),
+        ({}, "forceTranscode"),
+        ({}, "forceRemux"),
+    ],
+)
+def test_a_disc_image_asked_of_the_server_is_the_servers_stream(
+    resume_env, monkeypatch, params, setting
+):
+    if setting:
+        resume_env["addon"].store[setting] = "true"
+    _transcoding_source(resume_env, monkeypatch, VideoType="Iso", Container="iso")
+    run_play(dict({"id": "ep1"}, **params), resume=False)
+    assert resume_env["li"].path.startswith("http://s:8096/videos/m1/master.m3u8?")
 
 
 def test_forced_transcode_denies_the_video_stream_copy(resume_env, monkeypatch):
