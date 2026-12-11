@@ -363,9 +363,30 @@ class Server:
                 else self.all_items()
             )
             rows = [copy.deepcopy(i) for i in within if i["Id"] in wanted]
+            # Jellyfin answers an artist by id whatever the ParentId.
+            found = {i["Id"] for i in rows}
+            artists = {
+                i["Id"]: i
+                for i in self.all_items()
+                if i["Type"] == "MusicArtist" and i["Id"] in wanted
+            }
+            rows += [copy.deepcopy(a) for key, a in artists.items() if key not in found]
             return {"Items": rows, "TotalRecordCount": len(rows)}
         types = (params.get("IncludeItemTypes") or "").split(",")
         parent = params.get("ParentId")
+        if params.get("ArtistIds"):
+            rows = [
+                copy.deepcopy(i)
+                for i in self.libraries.get(parent, [])
+                if i["Type"] in types
+                and params["ArtistIds"]
+                in {
+                    credit.get("Id")
+                    for credit in (i.get("AlbumArtists") or [])
+                    + (i.get("ArtistItems") or [])
+                }
+            ]
+            return {"Items": rows[: params.get("Limit", len(rows))]}
         if parent in self.libraries:
             rows = [i for i in self.libraries[parent] if i["Type"] in types]
         elif parent:
@@ -387,8 +408,9 @@ class Server:
         }
 
     def ancestors(self, item_id):
+        # An artist Jellyfin made from tags is under no library folder.
         for lib, items in self.libraries.items():
-            if any(i["Id"] == item_id for i in items):
+            if any(i["Id"] == item_id and i["Type"] != "MusicArtist" for i in items):
                 return [{"Id": lib, "Type": "CollectionFolder"}]
         return []
 

@@ -1404,6 +1404,45 @@ class Library(threading.Thread):
                 return found
         return None
 
+    def _crediting_library(
+        self,
+        artist_id: str,
+        selected: Collection[str],
+        supported: dict[str, dict[str, Any]],
+    ) -> Optional[str]:
+        """The first selected music library with an album or a song that
+        credits the artist, or None.
+
+        Jellyfin files an artist it made from tags under no library folder:
+        its ancestors name none, and a query by ``Ids`` returns it whatever
+        ``ParentId`` says. A library lists the artist while something in it
+        credits the artist, and ``ArtistIds`` asks exactly that.
+        """
+        for library in sorted(selected):
+            view = supported.get(library)
+            if view is None or "MusicArtist" not in collection_kinds(view):
+                continue
+            if self._stop_event.is_set():
+                raise InterruptedError("item placement stopped")
+            rows = self.api.items(
+                {
+                    "userId": self.api.user_id,
+                    "ParentId": library,
+                    "Recursive": True,
+                    "ArtistIds": artist_id,
+                    "IncludeItemTypes": "MusicAlbum,Audio",
+                    "Limit": 1,
+                    "EnableImages": False,
+                    "EnableUserData": False,
+                    "EnableTotalRecordCount": False,
+                }
+            ).get("Items")
+            if not isinstance(rows, list):
+                raise ValueError("incomplete artist placement")
+            if rows:
+                return library
+        return None
+
     def _resolve(
         self,
         ids: Iterable[str],
@@ -1435,6 +1474,8 @@ class Library(threading.Thread):
             library = self._library_of(
                 item, selected, hint.library_ids if hint is not None else None
             )
+            if library is None and kind == "MusicArtist":
+                library = self._crediting_library(item["Id"], selected, supported)
             if library is None:
                 continue
             view = supported.get(library)

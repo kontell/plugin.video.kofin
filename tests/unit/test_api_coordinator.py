@@ -2091,6 +2091,69 @@ def test_a_removal_of_no_artist_asks_the_server_nothing(store, monkeypatch):
     assert asked == []
 
 
+def _music_views(*libraries):
+    return [
+        {"Id": lib, "CollectionType": "music", "Name": "Tunes " + lib[:1]}
+        for lib in libraries
+    ]
+
+
+def test_a_new_artist_is_placed_in_the_library_that_credits_it(store, monkeypatch):
+    """Jellyfin makes an artist from its songs' tags, often after the album
+    has been filed, and the feed names no library for it. Its ancestors are
+    none, and a listing by id answers it under every library."""
+    from kofin.sync.changefeed import ChangeRecord, unix_to_watermark
+    from tests.unit.apifixtures import ALBUM, ALBUM2, ARTIST, ARTIST2, album_bundle
+
+    theirs = album_bundle(ALBUM, ARTIST2, 1, "t")
+    ours = album_bundle(ALBUM2, ARTIST, 2, "u")
+    store.publish(theirs, library=LIB)
+    store.publish(ours[1:], library=LIB2)
+    store.set_watermark(watermark=unix_to_watermark(500), enumerated=time.time())
+    server = Server({LIB: theirs, LIB2: ours}, views=_music_views(LIB, LIB2))
+    w = worker(
+        store,
+        server,
+        [LIB, LIB2],
+        monkeypatch,
+        feed=Feed([ChangeRecord(ARTIST, "Added")], server_time=1200),
+    )
+    w.catch_up()
+    assert store.records(pinned=False)[ARTIST].library == LIB2
+
+
+def test_an_artist_no_selected_music_library_credits_is_not_placed(store, monkeypatch):
+    from kofin.sync.changefeed import ChangeRecord, unix_to_watermark
+    from tests.unit.apifixtures import ALBUM, ALBUM2, ARTIST, ARTIST2, album_bundle
+
+    lib3 = "3" * 32
+    server = Server(
+        {
+            LIB: [movie()],
+            LIB2: album_bundle(ALBUM, ARTIST2, 1, "t"),
+            lib3: album_bundle(ALBUM2, ARTIST, 1, "u"),
+        },
+        views=[{"Id": LIB, "CollectionType": "movies", "Name": "Films"}]
+        + _music_views(LIB2, lib3),
+    )
+    store.set_watermark(watermark=unix_to_watermark(500), enumerated=time.time())
+    asked = []
+    items = server.items
+    server.items = lambda params: (
+        asked.append(params["ParentId"]) if params.get("ArtistIds") else None
+    ) or items(params)
+    w = worker(
+        store,
+        server,
+        [LIB, LIB2],
+        monkeypatch,
+        feed=Feed([ChangeRecord(ARTIST, "Added")], server_time=1200),
+    )
+    w.catch_up()
+    assert ARTIST not in store.records(pinned=False)
+    assert asked == [LIB2]
+
+
 def _asked(server):
     """Record the ids each request names."""
     asked = []
