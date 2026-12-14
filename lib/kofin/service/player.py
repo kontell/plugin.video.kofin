@@ -170,6 +170,27 @@ class PartsPlay:
             return None
         return cls({key: claim.get(key) for key in cls.OWNER_FIELDS}, parts)
 
+    def saved(self) -> JsonDict:
+        """Where the item is, carried on each of its claims, so that the next
+        service generation that adopts a claim goes on with the item."""
+        return {"Owner": self.owner, "Parts": self.parts, "At": self.at}
+
+    @classmethod
+    def restore(cls, saved: Any) -> PartsPlay | None:
+        if not isinstance(saved, dict) or not isinstance(saved.get("Owner"), dict):
+            return None
+        play = cls.of({**saved["Owner"], "Parts": saved.get("Parts")})
+        if play is None:
+            return None
+        try:
+            at = int(saved.get("At", -1))
+        except (TypeError, ValueError):
+            return None
+        if not -1 <= at < len(play.parts):
+            return None
+        play.at = at
+        return play
+
     def take(self, item_id: str) -> bool:
         """Whether a play of ``item_id`` goes on with the item: the next
         part, or the part playing restarted."""
@@ -615,8 +636,10 @@ class Player(xbmc.Player):
         parts = self._parts
         if parts is not None and parts.take(item_id):
             claim["PartOf"] = parts.owner["Id"]
-            return
-        self._parts = PartsPlay.of(claim)
+        else:
+            parts = self._parts = PartsPlay.of(claim)
+        if parts is not None:
+            claim["PartsPlay"] = parts.saved()
 
     def _play_parts(self, urls: list[str]) -> None:
         """Start the parts the first file's play could not queue, once
@@ -628,14 +651,20 @@ class Player(xbmc.Player):
         spawn_once(None, self._start_parts, "kofin-parts-start", urls)
 
     def _start_parts(self, urls: list[str]) -> None:
+        # A generation that has stopped starts nothing: Kodi is quitting, or
+        # the add-on is going.
         monitor = xbmc.Monitor()
         for _ in range(PARTS_START_POLLS):
+            if self._stopped or monitor.abortRequested():
+                return
             if not self.isPlaying():
                 break
-            if monitor.waitForAbort(0.25) or self._stopped:
+            if monitor.waitForAbort(0.25):
                 return
         else:
             LOG.debug("parts not started: something else plays")
+            return
+        if self._stopped:
             return
         playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         playlist.clear()
@@ -829,6 +858,7 @@ class Player(xbmc.Player):
             return
         claim["CurrentPosition"] = position
         claim["Paused"] = bool(xbmc.getCondVisibility("Player.Paused"))
+        self._parts = PartsPlay.restore(claim.get("PartsPlay"))
         self._take_up(claim, playing)
         state.set_playing_id(claim["Id"])
         self._publish_streams(claim)

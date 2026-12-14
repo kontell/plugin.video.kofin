@@ -1733,3 +1733,86 @@ def test_another_play_ends_the_item(monkeypatch):
     player.onPlayBackEnded()
     # A video of its own, offered as itself.
     assert [item["Id"] for item in offered] == ["p3"]
+
+
+def _recording_offers(monkeypatch, player):
+    offered, started = [], []
+    monkeypatch.setattr(player, "offer_delete", lambda item: offered.append(item))
+    monkeypatch.setattr(player, "offer_remove_download", lambda item: False)
+    monkeypatch.setattr(player, "_start_parts", lambda urls: started.append(urls))
+    return offered, started
+
+
+def test_a_restart_in_the_first_file_goes_on_with_the_movie(monkeypatch):
+    monkeypatch.setattr(
+        "kofin.service.player.spawn_once",
+        lambda current, target, name, *args: target(*args),
+    )
+    handing_over(
+        monkeypatch,
+        url="http://s/m1",
+        Name="A Movie",
+        Runtime=100 * 10_000_000,
+        Parts=[{"Id": "p2", "Url": "plugin://p2"}, {"Id": "p3", "Url": "plugin://p3"}],
+        PartsQueued=False,
+    )
+    new, _api = adopting(monkeypatch, playing="http://s/m1")
+    offered, started = _recording_offers(monkeypatch, new)
+
+    new.adopt()
+    new.current_item()["CurrentPosition"] = 99.0
+    monkeypatch.setattr(new, "isPlaying", lambda: False)
+    new.onPlayBackEnded()
+
+    assert started == [["plugin://p2", "plugin://p3"]]
+    assert offered == []
+
+
+def test_a_restart_in_the_last_part_offers_the_movie(monkeypatch):
+    old, _offered, _started = _parts_play(monkeypatch)
+    old.onPlayBackEnded()
+    _play_part(monkeypatch, old, "p2")
+    old.onPlayBackEnded()
+    _play_part(monkeypatch, old, "p3")
+    drain(old)
+    old.stop_threads()
+
+    new, _api = adopting(monkeypatch, playing="http://s/p3")
+    offered, _started = _recording_offers(monkeypatch, new)
+    new.adopt()
+    assert new.current_item()["PartOf"] == "m1"
+    new.current_item()["CurrentPosition"] = 97.0
+    monkeypatch.setattr(new, "isPlaying", lambda: False)
+    new.onPlayBackEnded()
+
+    assert [(item["Id"], item["Name"]) for item in offered] == [("m1", "A Movie")]
+
+
+def test_a_stopped_generation_starts_no_part(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    touched = []
+
+    class Playlist:
+        def __init__(self, kind):
+            pass
+
+        def clear(self):
+            touched.append("clear")
+
+        def add(self, url):
+            touched.append(url)
+
+    monkeypatch.setattr("kofin.service.player.xbmc.PlayList", Playlist)
+    monkeypatch.setattr(
+        "kofin.service.player.kodirpc.call",
+        lambda method, params=None: touched.append(method),
+    )
+    player._stopped = True
+
+    player._start_parts(["plugin://p2"])
+
+    assert touched == []
+
+    player._stopped = False
+    player._start_parts(["plugin://p2"])
+    assert touched == ["clear", "plugin://p2", "Player.Open"]
