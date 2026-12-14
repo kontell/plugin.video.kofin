@@ -1057,3 +1057,26 @@ def test_finalize_tears_down_overlay_and_state(engine):
     assert engine.segments._segments == []
     assert not engine.segments._segments_loaded
     assert engine.segments._next_episode is None
+
+
+def test_the_first_file_of_a_multi_part_episode_offers_no_next_episode(
+    engine, monkeypatch
+):
+    # Its end is not the episode's: the next part plays after it.
+    monkeypatch.setattr(segments_mod, "SegmentChecker", DummyChecker)
+    DummyChecker.started = 0
+    FakeAddon.store["mediaSegmentsEnabled"] = "false"
+    item = {
+        "Id": "ep1",
+        "Type": "Episode",
+        "SeriesId": "show1",
+        "Parts": [{"Id": "p2"}],
+    }
+    engine.player._start_segment_engine(item)
+    assert DummyChecker.started == 0
+
+    engine.player._item = item
+    engine.segments._segments_loaded = True
+    engine.api.adjacent_response = {"Items": [{"Id": "ep1"}, {"Id": "ep2"}]}
+    engine.segments.prepare_segment_state(threading.Event())
+    assert engine.segments._next_episode is None
