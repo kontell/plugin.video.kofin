@@ -11,6 +11,7 @@ import os
 import time
 import uuid
 from typing import Any, Callable, Optional, TypeVar
+from urllib.parse import unquote
 
 import xbmcgui
 import xbmcvfs
@@ -323,9 +324,17 @@ def push_play_item(item: dict[str, Any]) -> None:
         pass
 
 
+# Kodi plays a disc image's title under ``bluray://`` around ``udf://``
+# around the image's URL, each path the URL-encoded host of the next.
+DISC_SCHEMES = ("bluray://", "udf://")
+
+
 def _file_of(path: str) -> str:
     """A playing path without the protocol options after ``|``, which a
-    resolved URL can carry and Kodi may or may not report back with it."""
+    resolved URL can carry and Kodi may or may not report back with it, and
+    the image's own URL for a disc image's title."""
+    while path.startswith(DISC_SCHEMES):
+        path = unquote(path.split("://", 1)[1].split("/", 1)[0])
     return path.split("|", 1)[0]
 
 
