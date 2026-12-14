@@ -1519,3 +1519,34 @@ def test_another_play_ends_the_item(monkeypatch):
     player.onPlayBackEnded()
     # A video of its own, offered as itself.
     assert [item["Id"] for item in offered] == ["p3"]
+
+
+def test_a_stopped_generation_starts_no_part(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
+    touched = []
+
+    class Playlist:
+        def __init__(self, kind):
+            pass
+
+        def clear(self):
+            touched.append("clear")
+
+        def add(self, url):
+            touched.append(url)
+
+    monkeypatch.setattr("kofin.service.player.xbmc.PlayList", Playlist)
+    monkeypatch.setattr(
+        "kofin.service.player.kodirpc.call",
+        lambda method, params=None: touched.append(method),
+    )
+    player._stopped = True
+
+    player._start_parts(["plugin://p2"])
+
+    assert touched == []
+
+    player._stopped = False
+    player._start_parts(["plugin://p2"])
+    assert touched == ["clear", "plugin://p2", "Player.Open"]

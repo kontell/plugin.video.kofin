@@ -477,14 +477,20 @@ class Player(xbmc.Player):
         spawn_once(None, self._start_parts, "kofin-parts-start", urls)
 
     def _start_parts(self, urls: List[str]) -> None:
+        # A generation that has stopped starts nothing: Kodi is quitting, or
+        # the add-on is going.
         monitor = xbmc.Monitor()
         for _ in range(PARTS_START_POLLS):
+            if self._stopped or monitor.abortRequested():
+                return
             if not self.isPlaying():
                 break
-            if monitor.waitForAbort(0.25) or self._stopped:
+            if monitor.waitForAbort(0.25):
                 return
         else:
             LOG.info("parts not started: something else plays")
+            return
+        if self._stopped:
             return
         playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         playlist.clear()
