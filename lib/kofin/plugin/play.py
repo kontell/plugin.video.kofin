@@ -198,12 +198,18 @@ def pick_media_source(
     return sources[0]
 
 
+def is_disc_image(source: JsonDict) -> bool:
+    """Whether the source is a disc image (an ISO), which Kodi plays as a disc."""
+    return source.get("VideoType") == "Iso"
+
+
 def stream_url(
     server: str,
     item: JsonDict,
     source: JsonDict,
     device_id: str,
     play_session_id: str,
+    server_stream: bool = False,
 ) -> tuple[str, str]:
     """(url, play method) for a MediaSource; raises on unplayable.
 
@@ -213,6 +219,10 @@ def stream_url(
     TranscodingInfo (IsVideoDirect/IsAudioDirect), not from this value, so
     reporting a stream copy as DirectStream here buys nothing and costs the
     session-close and drift-correction paths their signal.
+
+    ``server_stream`` is a play that asked for a stream the server makes (the
+    transcode context item, Force transcode or Force remux); only a disc image
+    reads it, since every other source follows PlaybackInfo's answer.
     """
     # A live source never takes the static branch, whatever it claims to
     # support: /stream?static=true of an infinite stream hands Kodi's demuxer
@@ -220,25 +230,21 @@ def stream_url(
     # that plays (AutoOpenLiveStream is in every PlaybackInfo this module
     # makes): an EVENT playlist, which Kodi's own demuxer pauses and seeks.
     live = bool(source.get("IsInfiniteStream")) or item.get("Type") == "TvChannel"
+    # A disc image is handed over whole as `.iso`, whatever PlaybackInfo
+    # answers: Kodi opens a URL with that extension through its disc player
+    # (menus, titles, the Blu-ray layers), and the server serves an image
+    # statically under any extension. Named after its probed container, Kodi
+    # demuxes the raw image as one file; and an image the server could not
+    # probe has no video codec, matches no direct-play profile, and is
+    # answered with a transcode its ffmpeg cannot open.
+    if not live and not server_stream and is_disc_image(source):
+        return _static_url(server, item, source, ".iso", device_id, play_session_id)
     if not live and (
         source.get("SupportsDirectPlay") or source.get("SupportsDirectStream")
     ):
-        kind = "Audio" if item.get("Type") in AUDIO_TYPES else "Videos"
         container = (source.get("Container") or "").split(",")[0]
         suffix = ".%s" % container if container else ""
-        url = (
-            "%s/%s/%s/stream%s?static=true&mediaSourceId=%s&deviceId=%s&playSessionId=%s"
-            % (
-                server,
-                kind,
-                item.get("Id", ""),
-                suffix,
-                source.get("Id", ""),
-                device_id,
-                play_session_id,
-            )
-        )
-        return url, "DirectStream"
+        return _static_url(server, item, source, suffix, device_id, play_session_id)
     transcoding_url = source.get("TranscodingUrl")
     if transcoding_url:
         return server + transcoding_url, "Transcode"
@@ -247,18 +253,45 @@ def stream_url(
     )
 
 
+def _static_url(
+    server: str,
+    item: JsonDict,
+    source: JsonDict,
+    suffix: str,
+    device_id: str,
+    play_session_id: str,
+) -> tuple[str, str]:
+    kind = "Audio" if item.get("Type") in AUDIO_TYPES else "Videos"
+    url = (
+        "%s/%s/%s/stream%s?static=true&mediaSourceId=%s&deviceId=%s&playSessionId=%s"
+        % (
+            server,
+            kind,
+            item.get("Id", ""),
+            suffix,
+            source.get("Id", ""),
+            device_id,
+            play_session_id,
+        )
+    )
+    return url, "DirectStream"
+
+
 def mime_for(source: JsonDict, play_method: str) -> str:
     """The MIME type to hand Kodi for the resolved stream.
 
     A transcode is only HLS when the server says so. The music transcoding
     profile is plain http (``TranscodingSubProtocol: "http"``), and labelling
     that stream as an HLS playlist makes Kodi try to parse the audio as m3u8;
-    it gets the transcoded container's type instead.
+    it gets the transcoded container's type instead. A disc image has none:
+    its probed container is the stream inside the disc, not the image.
     """
     if play_method == "Transcode":
         if (source.get("TranscodingSubProtocol") or "hls").lower() == "hls":
             return HLS_MIME
         container = source.get("TranscodingContainer") or ""
+    elif is_disc_image(source):
+        return ""
     else:
         container = (source.get("Container") or "").split(",")[0]
     return MIME_BY_CONTAINER.get(container.lower(), "")
@@ -878,7 +911,12 @@ def play(request: Request) -> None:
         opened_live_stream = source.get("LiveStreamId") or ""
         play_session_id = info.get("PlaySessionId", "")
         url, method = stream_url(
-            api.server, item, source, creds.device_id, play_session_id
+            api.server,
+            item,
+            source,
+            creds.device_id,
+            play_session_id,
+            server_stream=transcode or config.force_transcode or config.force_remux,
         )
         is_audio = item.get("Type") in AUDIO_TYPES
         is_live = channel or bool(source.get("IsInfiniteStream"))
@@ -914,7 +952,13 @@ def play(request: Request) -> None:
         return
 
     try:
-        LOG.debug("play %s via %s%s", item_id, method, " (live)" if is_live else "")
+        LOG.debug(
+            "play %s via %s%s%s",
+            item_id,
+            method,
+            " (live)" if is_live else "",
+            " (disc image)" if method != "Transcode" and is_disc_image(source) else "",
+        )
         # A resume point on the *resolved* item overrides the choice the user made
         # at Kodi's resume prompt: Kodi treats a resolved item that carries one as
         # a resume regardless of the resume:true|false it just passed us, and then
