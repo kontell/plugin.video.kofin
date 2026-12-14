@@ -12,6 +12,7 @@ import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 import xbmcgui
 import xbmcvfs
@@ -235,6 +236,18 @@ def push_play_item(item: Dict[str, Any]) -> None:
         pass
 
 
+# Kodi plays a disc image's title under ``bluray://`` around ``udf://``
+# around the image's URL, each path the URL-encoded host of the next.
+DISC_SCHEMES = ("bluray://", "udf://")
+
+
+def _file_of(path: str) -> str:
+    """A playing path, or the image's own URL for a disc image's title."""
+    while path.startswith(DISC_SCHEMES):
+        path = unquote(path.split("://", 1)[1].split("/", 1)[0])
+    return path
+
+
 def claim_play_item(path: str) -> Optional[Dict[str, Any]]:
     """Take only a queued entry for the file Kodi actually started.
 
@@ -251,7 +264,7 @@ def claim_play_item(path: str) -> Optional[Dict[str, Any]]:
         item = _read_entry(entry_path)
         if item is None:
             continue
-        if item.get("Path") == path:
+        if item.get("Path") == _file_of(path):
             matching.append((entry_path, item))
 
     for entry_path, item in matching:
@@ -270,7 +283,8 @@ def play_item_queued(path: str) -> bool:
     queue a second entry for a playback the play route already handled.
     """
     return any(
-        (_read_entry(entry) or {}).get("Path") == path for entry in _queue_files()
+        (_read_entry(entry) or {}).get("Path") == _file_of(path)
+        for entry in _queue_files()
     )
 
 

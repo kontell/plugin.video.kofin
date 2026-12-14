@@ -95,6 +95,16 @@ class RecordingListItem:
         self.props[key] = value
 
 
+def test_tempo_route_leaves_a_disc_image_alone():
+    # The add-on reads an image through ffmpeg as one file, not as a disc.
+    movie = {"Type": "Movie", "Id": "m1"}
+    image = {"VideoType": "Iso", "Container": "iso"}
+    state.publish_syncplay_tempo({"file": "/tmp/tempo", "queue_secs": 1.0})
+    assert play.tempo_route(movie, "DirectStream", image) is None
+    # Asked of the server, it is the server's stream like any other.
+    assert play.tempo_route(movie, "Transcode", image)["File"] == "/tmp/tempo"
+
+
 def test_tempo_route_needs_a_session_and_a_video():
     movie = {"Type": "Movie", "Id": "m1"}
     assert play.tempo_route(movie, "DirectStream") is None  # no session

@@ -42,6 +42,29 @@ def test_claim_by_path_match():
     assert state.claim_play_item("http://a") is None
 
 
+# Kodi's path for the title it plays from a disc image (the Blu-ray menu's
+# choice): bluray:// around udf:// around the image's URL.
+DISC_IMAGE = (
+    "http://s:8096/Videos/m1/stream.iso?static=true&mediaSourceId=m1&playSessionId=p1"
+)
+DISC_TITLE = (
+    "bluray://udf%3a%2f%2fhttp%253a%252f%252fs%253a8096%252fVideos%252fm1"
+    "%252fstream.iso%253fstatic%253dtrue%2526mediaSourceId%253dm1"
+    "%2526playSessionId%253dp1%2f/BDMV/PLAYLIST/00000.mpls"
+)
+
+
+def test_a_disc_images_title_claims_the_image_queued():
+    state.push_play_item({"Path": DISC_IMAGE, "Id": "m1"})
+    assert state.claim_play_item(DISC_TITLE)["Id"] == "m1"
+
+
+def test_a_disc_images_title_is_queued_as_its_image():
+    state.push_play_item({"Path": DISC_IMAGE, "Id": "m1"})
+    assert state.play_item_queued(DISC_TITLE)
+    assert not state.play_item_queued(DISC_TITLE.replace("stream.iso", "other.iso"))
+
+
 def test_unrelated_play_does_not_claim_a_failed_resolve():
     """A movie resolve can fail while Kodi starts a song (Bravia, 2026-09-28)."""
     state.push_play_item({"Path": "http://s/Videos/movie/stream", "Id": "movie"})
