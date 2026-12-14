@@ -8,7 +8,7 @@ A thin plugin over a background service that syncs, listens on the server's webs
 
 For Jellyfin Live TV, see the companion [Kofin PVR](https://github.com/kontell/pvr.kofin) addon.
 
-Requires: Kodi 22 "Piers" or Kodi 23, and Jellyfin 10.11 or later. Kodi 23 builds from [kontell/xbmc](https://github.com/kontell/xbmc/releases) carry changes to Kodi, not yet in Kodi itself, that make syncing faster and add the features marked † below. [Kodi versions](https://github.com/kontell/plugin.video.kofin/wiki/Kodi-versions) says what each Kodi gets.
+Requires: Kodi 22 "Piers" and Jellyfin 10.11 or later. Kodi 23 builds from [kontell/xbmc](https://github.com/kontell/xbmc/releases) carry changes not yet in Kodi itself, that make syncing faster and add the features marked † below. [Kodi versions](https://github.com/kontell/plugin.video.kofin/wiki/Kodi-versions) says what each Kodi gets.
 
 ## Features
 
@@ -29,6 +29,8 @@ Requires: Kodi 22 "Piers" or Kodi 23, and Jellyfin 10.11 or later. Kodi 23 build
 ## Installation
 
 Install from the official Kodi add-on repository for Piers.
+
+For Omega, install a legacy version - which writes directly to the Kodi databases - from the [kontell](https://github.com/kontell/repository.kontell) repo. 
 
 ### Configuration
 
