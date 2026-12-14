@@ -1272,25 +1272,19 @@ is enough.
 
 ## Translations
 
-English lives in `resources/language/resource.language.en_gb/strings.po`; the other 26 locales are
-**generated**, never hand-edited. Translations are authored into `tools/i18n/tr/<locale>.json` and
-rendered by `tools/i18n/gen.py`. `tools/i18n/README.md` has the recipes and `PROMPT.md` is the
-brief every translation is written against. They are machine translations, tagged
-`pending native review` in each file header — leave that line until a native speaker has actually
-looked.
+English lives in `resources/language/resource.language.en_gb/strings.po`, the only language file
+edited here. The other 26 locales are Weblate's (Kodi's instance, kodi.weblate.cloud), which sends
+its changes as pull requests: never hand-edit them, regenerate them or reformat them, or the next
+Weblate pull request conflicts. Most are still the machine translations the add-on started with.
 
-Adding or rewording a user-visible string means touching 28 files, and the toolchain is what keeps
-that mechanical: add the id to `en_gb`, add the key to all 26 JSONs (or to `PASSTHROUGH` if it is a
-bare technical token), `gen.py --snapshot`, then `gen.py && validate.py && pocheck.py`, and commit
-the lot together. `tr/_source.json` records the English each translation was made from, so a
-**reworded** msgid fails the generator instead of silently keeping a stale translation — the drift
-`pvr.kofin` had to repair by hand. `tests/unit/test_translations.py` runs the validators, so CI
-catches a locale left out of step.
+Adding or rewording a string touches `en_gb` alone. Kodi shows a translation only while its msgid
+matches the English for that id, so a new or reworded string reads in English until Weblate's
+translators catch up. `tools/i18n/pocheck.py` (run by `tests/unit/test_translations.py`) fails a
+translation Kodi would show whose `%s`/`%d` order or bbcode differs from the English, and nothing
+else; `tools/i18n/README.md` has the rest, including the `addon.xml` summary sync.
 
-Help strings that quote another string's wording verbatim (`#30794` quotes `#30618`; `#30080`
-quotes `#30817`; `#30826` quotes `#30052`) and `pocheck.py` enforces all of them —
-translate such a pair together or the help names a control that is not on screen under that name.
-The quoted label goes in ASCII double quotes even where the locale uses its own quotation marks
-elsewhere in the same string, because that is what the check looks for. `#30624`/`#30626`/`#30631`/`#30633`/`#30635`
+A note a translator needs goes in a `#.` comment above the entry. Help strings that quote another
+string's label (`#30794` quotes `#30618`; `#30080` quotes `#30817`; `#30826` quotes `#30052`) carry
+one, and `pocheck.py` warns when a locale lets the pair drift. `#30624`/`#30626`/`#30631`/`#30633`/`#30635`
 substitute an item *name* where their plural partners take a count; the category noun in "Dune movie
 added to library" is what separates the film from the album.
