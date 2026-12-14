@@ -8,7 +8,7 @@ A thin plugin over a background service that syncs, listens on the server's webs
 
 For Jellyfin Live TV, see the companion [Kofin PVR](https://github.com/kontell/pvr.kofin) addon.
 
-Requires: Kodi 22 "Piers" or Kodi 23, and Jellyfin 10.11 or later. Kodi 23 builds from [kontell/xbmc](https://github.com/kontell/xbmc/releases) carry changes to Kodi, not yet in Kodi itself, that make syncing faster and add the features marked † below. [Kodi versions](https://github.com/kontell/plugin.video.kofin/wiki/Kodi-versions) says what each Kodi gets.
+Requires: Kodi 22 "Piers" and Jellyfin 10.11 or later. Kodi 23 builds from [kontell/xbmc](https://github.com/kontell/xbmc/releases) carry changes not yet in Kodi itself, that make syncing faster and add the features marked † below. [Kodi versions](https://github.com/kontell/plugin.video.kofin/wiki/Kodi-versions) says what each Kodi gets.
 
 ## Features
 
@@ -28,9 +28,9 @@ Requires: Kodi 22 "Piers" or Kodi 23, and Jellyfin 10.11 or later. Kodi 23 build
 
 ## Installation
 
-Install via the [Kontell Repository](https://github.com/kontell/repository.kontell).
+Install from the official Kodi add-on repository for Piers.
 
-Kofin 0.29, the build that writes Kodi's databases directly, is still offered for Kodi 21 "Omega" and Kodi 22. A profile that synced with it needs a clean start before this version syncs: see [Kodi versions](https://github.com/kontell/plugin.video.kofin/wiki/Kodi-versions).
+For Omega, install a legacy version - which writes directly to the Kodi databases - from the [kontell](https://github.com/kontell/repository.kontell) repo. 
 
 ### Configuration
 
@@ -41,19 +41,11 @@ Kofin 0.29, the build that writes Kodi's databases directly, is still offered fo
     - From settings go to the Library tab, choose which server libraries to mirror and the background service syncs them into Kodi's library.
 - See [wiki](https://github.com/kontell/plugin.video.kofin/wiki) for further details.
 
-### Migration from Jellyfin-Kodi
-
-1.  Remove jellyfin-kodi's library with its own tool: its settings -> `Reset local Kodi database`.
-2.  Disable or uninstall jellyfin-kodi, its background service must not be running.
-3.  Install Kofin and choose the libraries to sync.
-
-Resetting is per Kodi profile, do it in each profile that synced.
-
 ## Companion server plugins
 
 - For improved syncing performance install the [KofinSyncQueue](https://github.com/kontell/plugin.video.kofin/wiki/Companion-server-plugins) server plugin. it gives the add-on a typed change feed so catch-up only touches what actually changed. Without it Kofin still works, using the official KodiSyncQueue plugin or real-time websocket updates.
 
-- For reliable syncplay install the [SyncPlay V2](https://github.com/kontell/plugin.video.kofin/wiki/Companion-server-plugins) server plugin.
+- For improved syncplay install the [SyncPlay V2](https://github.com/kontell/plugin.video.kofin/wiki/Companion-server-plugins) server plugin.
 
 ## Uninstalling Kofin
 
