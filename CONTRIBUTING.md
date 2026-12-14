@@ -30,7 +30,7 @@ Everything general about Kodi — how it behaves, what breaks, what a log line m
 
 ## Strings and translations
 
-English is `resources/language/resource.language.en_gb/strings.po`; the other 26 locales are generated from `tools/i18n/tr/<locale>.json` and never hand-edited. Prefer a Kodi core string id where Kodi already has the word — it costs nothing in any language. Otherwise follow `tools/i18n/README.md`: add the id, add the key to every locale, `gen.py --snapshot`, then `gen.py && validate.py && pocheck.py`, and commit the English source, the JSONs and the `.po` files together.
+English is `resources/language/resource.language.en_gb/strings.po`, the only language file a pull request should touch; the other 26 locales are translated on [Kodi's Weblate](https://kodi.weblate.cloud/), which is also where to help with them. Prefer a Kodi core string id where Kodi already has the word — it costs nothing in any language. `tools/i18n/README.md` has the rest.
 
 ## Changelog and releases
 

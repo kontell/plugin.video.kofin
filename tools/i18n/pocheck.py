@@ -1,4 +1,4 @@
-"""Well-formedness and safety checks on the generated locale files.
+"""Checks on the locale files Weblate writes.
 
 Stands in for `msgfmt -c` where gettext is not installed, and adds the checks a
 Python add-on needs that msgfmt does not do:
@@ -6,28 +6,33 @@ Python add-on needs that msgfmt does not do:
   * every %s/%d specifier survives translation, in the same order -- kofin
     formats with a plain % tuple and has no positional (%1$s) form anywhere, so
     a reordered pair swaps the arguments silently;
-  * Kodi bbcode tags survive ([B]%s[/B] in #30015);
-  * help strings that quote another control's wording (see QUOTES_VERBATIM).
+  * Kodi bbcode tags survive ([B]%s[/B] in #30015).
 
-    python3 tools/i18n/pocheck.py
+Kodi shows a translation only while its msgid is the English file's msgid for
+the same id, whatever its fuzzy flag says, so those are the entries checked. A
+string that is missing, empty or translated from older English is shown in
+English and fails nothing.
+
+A help string that quotes another string's label (QUOTES_VERBATIM) is reported
+as a warning: the pair is a translator's to keep together, and a mismatch is
+fixed on Weblate, not by holding back every other language.
+
+    python3 tools/i18n/pocheck.py            # every locale
+    python3 tools/i18n/pocheck.py de_de      # one locale
 """
 
 import re
 import sys
 
-from gen import LANG_META
-from po_lib import EN, LANG_DIR, parse_entries
+from po_lib import EN, locale_path, locales, parse_entries
 
 QUOTED = re.compile(r'^(?:msgctxt |msgid |msgstr |)"(.*)"\s*$')
 ESC_OK = set('"\\nt')
 SPEC = re.compile(r"%[sd]")
 BBCODE = re.compile(r"\[/?[A-Za-z][^\]]*\]")
 
-# Help strings that quote another string's wording verbatim, so the user can
-# match what the help says against what the settings list shows. Translate the
-# two apart and the help names a control that is not on screen under that name.
-# Nothing but this check ties them together -- tests/unit/test_userprefs.py
-# asserts the #30794 pair for English only.
+# Help strings that quote another string's label, so the user can match what
+# the help says against what is on screen.
 QUOTES_VERBATIM = {
     "#30794": ["#30618"],  # account caveat -> the default-tracks setting label
     "#30080": ["#30817"],  # shortlist help -> the "All" row of its own dialog
@@ -41,10 +46,6 @@ def check_lines(path, errs):
     except UnicodeDecodeError as exc:
         errs.append("not valid UTF-8: %s" % exc)
         return None
-    if "\r" in text:
-        errs.append("carriage returns in file")
-    if not text.endswith("\n"):
-        errs.append("no trailing newline")
     for n, line in enumerate(text.splitlines(), 1):
         if not (line.startswith(("msgctxt ", "msgid ", "msgstr ", '"'))):
             continue
@@ -70,53 +71,62 @@ def check_lines(path, errs):
     return text
 
 
-def check_entries(locale, entries, source, errs):
-    if len(entries) != len(source):
-        errs.append("entry count %d != source %d" % (len(entries), len(source)))
-        return
-    by_ctx = {}
-    for got, want in zip(entries, source):
-        by_ctx[want["ctx"]] = got["msgstr"]
-        want_spec = SPEC.findall(want["msgid"])
-        got_spec = SPEC.findall(got["msgstr"])
+def shown(entries, source):
+    """ctx -> msgstr for the entries Kodi would show instead of the English."""
+    english = {entry["ctx"]: entry["msgid"] for entry in source}
+    return {
+        entry["ctx"]: entry["msgstr"]
+        for entry in entries
+        if entry["msgstr"] and english.get(entry["ctx"]) == entry["msgid"]
+    }
+
+
+def check_entries(entries, source, errs, warnings=None):
+    translated = shown(entries, source)
+    for entry in source:
+        ctx = entry["ctx"]
+        if ctx not in translated:
+            continue
+        got = translated[ctx]
+        want_spec = SPEC.findall(entry["msgid"])
+        got_spec = SPEC.findall(got)
         if want_spec != got_spec:
             errs.append(
                 "%s: format specifiers %s became %s"
-                % (want["ctx"], want_spec or "[]", got_spec or "[]")
+                % (ctx, want_spec or "[]", got_spec or "[]")
             )
-        want_tags = sorted(BBCODE.findall(want["msgid"]))
-        got_tags = sorted(BBCODE.findall(got["msgstr"]))
+        want_tags = sorted(BBCODE.findall(entry["msgid"]))
+        got_tags = sorted(BBCODE.findall(got))
         if want_tags != got_tags:
-            errs.append("%s: bbcode %s became %s" % (want["ctx"], want_tags, got_tags))
+            errs.append("%s: bbcode %s became %s" % (ctx, want_tags, got_tags))
+    if warnings is None:
+        return
     for quoting, quoted_ids in QUOTES_VERBATIM.items():
-        help_text = by_ctx.get(quoting)
+        help_text = translated.get(quoting)
         if not help_text:
             continue
         for quoted in quoted_ids:
-            label = by_ctx.get(quoted)
+            label = translated.get(quoted)
             if label and ('"%s"' % label) not in help_text:
-                errs.append(
-                    "%s must quote %s verbatim (%r), the label it names"
+                warnings.append(
+                    "%s does not quote %s (%r), the label it names"
                     % (quoting, quoted, label)
                 )
 
 
 def main(argv):
     source = parse_entries(EN)
-    unknown = [a for a in argv if a not in LANG_META]
+    known = locales()
+    unknown = [a for a in argv if a not in known]
     if unknown:
         raise SystemExit("unknown locale(s): %s" % ", ".join(unknown))
     failed = 0
-    checked = 0
-    for locale in argv or list(LANG_META):
-        path = LANG_DIR / ("resource.language.%s/strings.po" % locale)
-        if not path.exists():
-            print("SKIP %s: not generated yet" % locale)
-            continue
-        checked += 1
+    for locale in argv or known:
+        path = locale_path(locale)
         errs = []
+        warnings = []
         if check_lines(path, errs) is not None:
-            check_entries(locale, parse_entries(path), source, errs)
+            check_entries(parse_entries(path), source, errs, warnings)
         if errs:
             failed += 1
             print("FAIL %s (%d issue(s))" % (locale, len(errs)))
@@ -126,9 +136,11 @@ def main(argv):
                 print("    ... and %d more" % (len(errs) - 20))
         else:
             print("OK %s" % locale)
+        for line in warnings:
+            print("    warning: %s" % line)
     if failed:
         raise SystemExit("%d locale(s) failed" % failed)
-    print("ALL GOOD (%d locale(s))" % checked)
+    print("ALL GOOD (%d locale(s))" % len(argv or known))
 
 
 if __name__ == "__main__":
