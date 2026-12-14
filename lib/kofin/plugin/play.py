@@ -10,7 +10,8 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Any, Optional, cast
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import xbmc
@@ -23,6 +24,7 @@ from kofin.core.http import Abandoned, JellyfinError
 from kofin.core.log import Logger
 from kofin.core.settings import Credentials
 from kofin.core.urls import (
+    BASE_URL,
     PARAM_AUDIO_INDEX,
     PARAM_BITRATE,
     PARAM_BURN_SUBS,
@@ -31,6 +33,7 @@ from kofin.core.urls import (
     PARAM_TRANSCODE,
     PARAM_UNATTENDED,
     STREAM_REQUEST_PARAMS,
+    plugin_url,
 )
 from kofin.plugin import listitems, subtitles, versions
 from kofin.plugin.listitems import AUDIO_TYPES
@@ -48,6 +51,9 @@ NATIVE_MEDIA = {
 }
 
 JsonDict = dict[str, Any]
+
+# The types Jellyfin stacks the files of (``-cd1``, ``-disc2``, ``-part3``).
+PART_TYPES = frozenset({"Movie", "Episode"})
 
 MIME_BY_CONTAINER = {
     "mp4": "video/mp4",
@@ -422,6 +428,87 @@ def play_state(
             "Request": dict(request_params or {}),
         }
     return play_item
+
+
+def additional_parts(
+    api: Api, item: JsonDict, source_id: str, request: Request
+) -> list[JsonDict]:
+    """The parts after the first of a multi-part movie or episode, in play
+    order: one item each on the server, played and reported as such, as
+    Jellyfin's own clients do. Those of the version that plays.
+
+    None for an unattended play, whose sender queues what it wants played
+    (a remote control's list may name the parts already). A failed listing
+    costs the parts, not the play."""
+    if item.get("Type") not in PART_TYPES:
+        return []
+    try:
+        count = int(item.get("PartCount") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count < 2 or request.params.get(PARAM_UNATTENDED) == "1":
+        return []
+    try:
+        listing = api.additional_parts(source_id or item.get("Id", ""))
+    except Abandoned:
+        raise
+    except JellyfinError as error:
+        LOG.warning("parts of %s not listed: %s", item.get("Id"), error)
+        return []
+    return [
+        part
+        for part in listing.get("Items") or []
+        if isinstance(part, dict) and part.get("Id")
+    ]
+
+
+def part_url(part_id: str, request: Request) -> str:
+    """A queued part's play URL: unattended, since nobody chose it, and
+    served as the play that queued it asked (a transcode, its bitrate, a
+    burned subtitle). Track indices stay behind: they are the first file's."""
+    params = {"mode": "play", "id": part_id, PARAM_UNATTENDED: "1"}
+    for key in (PARAM_TRANSCODE, PARAM_BITRATE, PARAM_BURN_SUBS):
+        value = request.params.get(key)
+        if value:
+            params[key] = value
+    return plugin_url(params)
+
+
+def _entry_id(playlist: xbmc.PlayList, position: int) -> str:
+    """The item a kofin URL at ``position`` of the playlist plays, or ''."""
+    if not 0 <= position < playlist.size():
+        return ""
+    # Kodi's PlayList is indexable; its stub is not.
+    path = str(cast(Any, playlist)[position].getPath())
+    if not path.startswith(BASE_URL):
+        return ""
+    return str((parse_qs(urlsplit(path).query).get("id") or [""])[0])
+
+
+def queue_parts(
+    request: Request, item_id: str, parts: list[JsonDict], server: str
+) -> bool:
+    """Queue the parts behind the entry Kodi is resolving, where Kodi plays
+    them next as it plays any queue. True when they are queued: Kodi is
+    resolving the current entry of its video playlist, which it does for a
+    play from a library window, a library widget or a kofin listing. A play
+    outside the playlist (a widget's plugin row, a RunPlugin play) is left to
+    the service, which starts the parts when the first ends.
+
+    Parts already behind the entry are this play's, restarted (the stream
+    menu), and are not queued twice."""
+    playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+    position = playlist.getposition()
+    if _entry_id(playlist, position) != item_id:
+        return False
+    if _entry_id(playlist, position + 1) == parts[0]["Id"]:
+        return True
+    for offset, part in enumerate(parts):
+        url = part_url(str(part["Id"]), request)
+        li = listitems.build(part, server, resume_seconds=0)
+        li.setProperty("IsPlayable", "true")
+        playlist.add(url, li, position + 1 + offset)
+    return True
 
 
 def prefetch_segments(
@@ -879,6 +966,7 @@ def play(request: Request) -> None:
             )
             return
 
+        parts = additional_parts(api, item, source_id, request)
         config = deviceprofile.ProfileConfig.from_settings()
         profile = deviceprofile.build(
             config,
@@ -1037,6 +1125,20 @@ def play(request: Request) -> None:
                 request, creds, opened_live_stream, item_id, "stopped after the fetches"
             )
             return
+        if parts:
+            # The rest of the item, played after this file (service/player.py
+            # carries the item across them).
+            play_item["Parts"] = [
+                {"Id": str(part["Id"]), "Url": part_url(str(part["Id"]), request)}
+                for part in parts
+            ]
+            play_item["PartsQueued"] = queue_parts(request, item_id, parts, api.server)
+            LOG.debug(
+                "%d more part(s) of %s %s",
+                len(parts),
+                item_id,
+                "queued" if play_item["PartsQueued"] else "left to the service",
+            )
         state.push_play_item(play_item)
     except Exception:
         # Nothing will play or report what PlaybackInfo opened.
