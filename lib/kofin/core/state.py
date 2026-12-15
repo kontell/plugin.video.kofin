@@ -248,6 +248,11 @@ def _file_of(path: str) -> str:
     return path
 
 
+def same_file(path: str, other: str) -> bool:
+    """Whether two playing paths name one file."""
+    return _file_of(path) == _file_of(other)
+
+
 def claim_play_item(path: str) -> Optional[Dict[str, Any]]:
     """Take only a queued entry for the file Kodi actually started.
 
