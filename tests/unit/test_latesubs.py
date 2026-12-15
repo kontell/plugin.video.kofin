@@ -232,6 +232,18 @@ def test_a_track_that_arrives_after_its_playback_is_not_attached(monkeypatch, qu
     assert player.added == [] and player.republished == []
 
 
+def test_a_track_is_not_attached_to_a_play_again_of_its_stream(monkeypatch, quick):
+    """A play again of a stream keeps its play session, and is a playback of
+    its own."""
+    started = item(session="ps1")
+    player = FakePlayer(item(session="ps1"))
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(latesubs.LateSubtitles(object(), player, started, [attachment(2)]))
+
+    assert player.added == [] and player.republished == []
+
+
 def test_nothing_is_attached_once_playback_has_stopped(monkeypatch, quick):
     player = FakePlayer(None)
     monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")

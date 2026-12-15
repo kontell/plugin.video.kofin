@@ -32,6 +32,7 @@ kofin's own play path; no ``service.upnext`` anywhere.
 import copy
 import queue
 import threading
+import uuid
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import xbmc
@@ -184,11 +185,18 @@ class Replays:
         if claim.get("LiveStreamId") or claim.get("Live"):
             return
         files = tuple(file for file in (playing, str(claim.get("Path") or "")) if file)
-        self._plays = [
-            (kept, play)
-            for kept, play in self._plays
-            if not any(state.same_file(file, other) for file in kept for other in files)
-        ]
+        plays = []
+        for kept, play in self._plays:
+            # A name the new play shares is the new play's now; a stream of
+            # the older one's own is still the older.
+            kept = tuple(
+                file
+                for file in kept
+                if not any(state.same_file(file, other) for other in files)
+            )
+            if kept:
+                plays.append((kept, play))
+        self._plays = plays
         self._plays.append((files, copy.deepcopy(claim)))
         del self._plays[: -self.KEPT]
 
@@ -374,6 +382,11 @@ class Player(xbmc.Player):
         if claimed is None:
             return
         self._follow_parts(claimed)
+        # Names this playback for what follows it (late subtitles, SyncPlay's
+        # tempo): a play again of a stream keeps the play's PlaySessionId,
+        # which the stream's URL carries and the server pings and closes a
+        # transcode by.
+        claimed["Playback"] = uuid.uuid4().hex
         with self._lock:
             self._item = claimed
         state.set_playing_id(claimed["Id"])

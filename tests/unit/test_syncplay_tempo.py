@@ -571,6 +571,18 @@ class TestScheduler:
         assert scheduler._gave_up is False
         assert scheduler.file.path == other
 
+    def test_a_play_again_of_the_session_rearms(self, rig):
+        """A play again of a stream keeps its play session; kofin's claim
+        names the playback."""
+        scheduler, controller, side = rig
+        controller.manager.claim = dict(controller.manager.claim, Playback="p1")
+        scheduler.tick()
+        scheduler._gave_up = True
+        controller.manager.claim = dict(controller.manager.claim, Playback="p2")
+        scheduler.tick()
+        assert scheduler._gave_up is False
+        assert scheduler._session_id == ("ps-1", "p2")
+
     def test_reset_drops_everything(self, rig):
         scheduler, controller, side = rig
         start_pulse(scheduler, controller, side, 150.0)

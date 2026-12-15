@@ -260,6 +260,36 @@ def test_the_plays_kept_for_playing_again_are_bounded():
     assert replays.replay("http://s/5")["Id"] == "again"
 
 
+def test_a_stream_resolved_twice_under_one_name_keeps_both_to_play_again():
+    """Kodi can name two plays of an item by one listed URL, each resolved
+    to a stream of its own that Kodi may keep and play again."""
+    from kofin.service.player import Replays
+
+    listed = "plugin://plugin.video.kofin/?mode=play&id=m1"
+    replays = Replays()
+    replays.remember({"Id": "m1", "PlaySessionId": "a", "Path": "http://s/a"}, listed)
+    replays.remember({"Id": "m1", "PlaySessionId": "b", "Path": "http://s/b"}, listed)
+
+    assert replays.replay("http://s/a")["PlaySessionId"] == "a"
+    assert replays.replay("http://s/b")["PlaySessionId"] == "b"
+    assert replays.replay(listed)["PlaySessionId"] == "b"
+
+
+def test_each_playback_is_named_and_a_play_again_is_a_new_one(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
+    queue_item()
+    player.onPlayBackStarted()
+    first = player.current_item()["Playback"]
+    player.onPlayBackStopped()
+
+    player.onPlayBackStarted()
+
+    again = player.current_item()
+    assert again["PlaySessionId"] == "ps1"
+    assert again["Playback"] and again["Playback"] != first
+
+
 def test_a_stopped_player_leaves_the_claim_to_the_live_one(monkeypatch):
     """Kodi calls a Player until the object is freed, and a stopped service
     generation outlives its run: its Player raced the live one for every
