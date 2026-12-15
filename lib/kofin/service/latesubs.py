@@ -213,8 +213,11 @@ class LateSubtitles:
             len(attached) - 1,
         )
         # Republished before anything is selected, so the stream menu marks
-        # and switches the right row against the list this just extended.
-        if self._cancel.is_set():
+        # and switches the right row against the list this just extended;
+        # and published while the playback is still this one even when the
+        # chase was stopped meanwhile (the viewer picking another track stops
+        # it on the same playback), since the track is on it now.
+        if self._player.current_item() is not live:
             return
         self._player.republish_streams(live)
         if self._cancel.is_set():

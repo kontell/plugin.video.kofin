@@ -571,6 +571,18 @@ class TestScheduler:
         assert scheduler._gave_up is False
         assert scheduler.file.path == other
 
+    def test_a_new_playback_cuts_the_running_pulse(self, rig):
+        """A play again of a stream re-arms without a stop between, on the
+        same route file."""
+        scheduler, controller, side = rig
+        controller.manager.claim = dict(controller.manager.claim, Playback="p1")
+        start_pulse(scheduler, controller, side, 150.0)
+        assert side.rate_written() > 1.0
+        controller.manager.claim = dict(controller.manager.claim, Playback="p2")
+        scheduler.tick()
+        assert scheduler._session_id == ("ps-1", "p2")
+        assert scheduler._pulse is None and side.rate_written() == 1.0
+
     def test_a_play_again_of_the_session_rearms(self, rig):
         """A play again of a stream keeps its play session; kofin's claim
         names the playback."""
