@@ -274,6 +274,39 @@ def test_a_stop_is_answered_within_one_attempt(monkeypatch):
     assert not chase._thread.is_alive()
 
 
+def test_a_stop_waits_out_an_attachment_already_past_its_check(monkeypatch, quick):
+    """The player stops the chase before it takes up the next playback (a
+    play again of the stream, the stream menu's restart). A worker paused
+    between its check and the attachment finishes on the playback it
+    checked before the stop returns, and none attaches after it."""
+    live = item()
+    checked, go = threading.Event(), threading.Event()
+
+    class PausingPlayer(FakePlayer):
+        def current_item(self):
+            checked.set()
+            assert go.wait(5.0)
+            return self._live
+
+    player = PausingPlayer(live)
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+    chase.start()
+    assert checked.wait(5.0)
+
+    stopper = threading.Thread(target=chase.stop)
+    stopper.start()
+    stopper.join(timeout=0.2)
+    assert stopper.is_alive()  # the stop waits for the worker past its check
+    go.set()
+    stopper.join(timeout=5.0)
+
+    assert not stopper.is_alive()
+    assert player.added == ["/tmp/eng.srt"]  # on the playback it checked
+    chase._attach(attachment(3), "/tmp/fra.srt")
+    assert player.added == ["/tmp/eng.srt"]
+
+
 def test_a_fetch_that_raises_never_reaches_the_player(monkeypatch, quick):
     """Nothing here may raise into the service: this runs beside a playback
     that must not notice it."""

@@ -36,6 +36,8 @@ DEADLINE_SECONDS = 300.0
 
 # Between attempts.
 POLL_SECONDS = 8.0
+# How long ``stop`` waits for an attachment already under way.
+STOP_WAIT_SECONDS = 5.0
 
 
 def fetchable_of(item: JsonDict) -> dict[int, streams.Attachment]:
@@ -108,6 +110,9 @@ class LateSubtitles:
         self._deferred = deferred
         self._requested = requested
         self._cancel = threading.Event()
+        # Held from the check that the playback is still this one to the end
+        # of the attachment, and taken by ``stop``.
+        self._attaching = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
@@ -116,7 +121,14 @@ class LateSubtitles:
         self._thread.start()
 
     def stop(self) -> None:
+        """Abandon the chase, and wait out an attachment already under way:
+        the player stops the chase before it takes up the next playback, so
+        nothing lands on that one."""
         self._cancel.set()
+        if self._attaching.acquire(timeout=STOP_WAIT_SECONDS):
+            self._attaching.release()
+        else:
+            LOG.warning("a late subtitle is still being attached")
 
     # -- the chase -------------------------------------------------------------
 
@@ -154,6 +166,10 @@ class LateSubtitles:
         exactly that race, replacing the playback while this thread waits,
         and a play again of the stream is a new claim of the same session.
         """
+        with self._attaching:
+            self._attach_to(attachment, path)
+
+    def _attach_to(self, attachment: streams.Attachment, path: str) -> None:
         if self._cancel.is_set():
             return
         live = self._player.current_item()
