@@ -515,6 +515,18 @@ class TestArming:
         assert scheduler._gave_up is False
         assert scheduler._session_id == ("ps-2", None)
 
+    def test_a_new_playback_does_not_keep_the_running_pulse(self, rig):
+        """A play again of a stream re-arms without a stop between; the
+        pulse's rate is still owed its 1.0."""
+        scheduler, controller, kodi = rig
+        controller.manager.claim = claim(Playback="p1")
+        start_pulse(scheduler, controller, 150.0)
+        assert kodi.tempo != 1.0
+        controller.manager.claim = claim(Playback="p2")
+        scheduler.tick()
+        assert scheduler._session_id == ("ps-1", "p2")
+        assert scheduler._pulse is None and kodi.tempo == 1.0
+
     def test_a_play_again_of_the_session_rearms(self, rig):
         """A play again of a stream keeps its play session; kofin's claim
         names the playback."""
