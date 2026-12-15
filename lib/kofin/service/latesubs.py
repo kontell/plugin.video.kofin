@@ -149,14 +149,15 @@ class LateSubtitles:
     def _attach(self, attachment: streams.Attachment, path: str) -> None:
         """Hand the file to the running playback, if it is still that one.
 
-        The session check is what keeps a slow fetch from landing on whatever
+        The claim check is what keeps a slow fetch from landing on whatever
         is playing by the time it finishes — the stream menu's restart makes
-        exactly that race, replacing the playback while this thread waits.
+        exactly that race, replacing the playback while this thread waits,
+        and a play again of the stream is a new claim of the same session.
         """
         if self._cancel.is_set():
             return
         live = self._player.current_item()
-        if live is None or live.get("PlaySessionId") != self._item.get("PlaySessionId"):
+        if live is not self._item:
             LOG.debug(
                 "subtitle %s arrived after its playback ended", attachment.stream_index
             )

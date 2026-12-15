@@ -513,7 +513,19 @@ class TestArming:
         controller.manager.claim = claim(session="ps-2")
         scheduler.tick()
         assert scheduler._gave_up is False
-        assert scheduler._session_id == "ps-2"
+        assert scheduler._session_id == ("ps-2", None)
+
+    def test_a_play_again_of_the_session_rearms(self, rig):
+        """A play again of a stream keeps its play session; kofin's claim
+        names the playback."""
+        scheduler, controller, kodi = rig
+        controller.manager.claim = claim(Playback="p1")
+        scheduler.tick()
+        scheduler._gave_up = True
+        controller.manager.claim = claim(Playback="p2")
+        scheduler.tick()
+        assert scheduler._gave_up is False
+        assert scheduler._session_id == ("ps-1", "p2")
 
 
 class TestPulses:

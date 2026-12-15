@@ -1587,6 +1587,38 @@ def test_a_track_kodi_plays_again_by_its_listed_url_is_reported(monkeypatch):
     assert api.calls[-1][1]["ItemId"] == SONG
 
 
+def test_a_song_resolved_twice_keeps_both_streams_to_play_again():
+    """Kodi names both plays of a song by its listed URL; each resolved to a
+    stream of its own, which Kodi may keep and play again."""
+    from kofin.service.player import Replays
+
+    replays = Replays()
+    replays.remember(
+        {"Id": SONG, "PlaySessionId": "a", "Path": "http://s/a"}, NATIVE_SONG
+    )
+    replays.remember(
+        {"Id": SONG, "PlaySessionId": "b", "Path": "http://s/b"}, NATIVE_SONG
+    )
+
+    assert replays.replay("http://s/a")["PlaySessionId"] == "a"
+    assert replays.replay("http://s/b")["PlaySessionId"] == "b"
+    assert replays.replay(NATIVE_SONG)["PlaySessionId"] == "b"
+
+
+def test_each_playback_is_named_and_a_play_again_is_a_new_one(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    queue_item()
+    player.onPlayBackStarted()
+    first = player.current_item()["Playback"]
+    player.onPlayBackStopped()
+
+    player.onPlayBackStarted()
+
+    again = player.current_item()
+    assert again["PlaySessionId"] == "ps1"
+    assert again["Playback"] and again["Playback"] != first
+
+
 def test_a_plugin_url_that_is_not_kofins_claims_nothing(monkeypatch):
     foreign = "plugin://plugin.audio.other/?id=%s" % SONG
     player, api = make_player(monkeypatch, url=foreign)

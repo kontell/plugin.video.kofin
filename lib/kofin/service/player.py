@@ -12,6 +12,7 @@ import queue
 import threading
 from contextlib import AbstractContextManager
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Callable
 
 import xbmc
@@ -242,11 +243,18 @@ class Replays:
         if claim.get("LiveStreamId") or claim.get("Live"):
             return
         files = tuple(file for file in (playing, str(claim.get("Path") or "")) if file)
-        self._plays = [
-            (kept, play)
-            for kept, play in self._plays
-            if not any(state.same_file(file, other) for file in kept for other in files)
-        ]
+        plays = []
+        for kept, play in self._plays:
+            # A name the new play shares (a song's listed URL) is the new
+            # play's now; a stream of the older one's own is still the older.
+            kept = tuple(
+                file
+                for file in kept
+                if not any(state.same_file(file, other) for other in files)
+            )
+            if kept:
+                plays.append((kept, play))
+        self._plays = plays
         self._plays.append((files, copy.deepcopy(claim)))
         del self._plays[: -self.KEPT]
 
@@ -401,7 +409,12 @@ class Player(xbmc.Player):
 
     def _take_up(self, claim: JsonDict, playing: str) -> None:
         """Make ``claim``, taken while Kodi played ``playing``, the playback
-        reported on."""
+        reported on. ``Playback`` names this playback for what follows it
+        (late subtitles, SyncPlay's tempo): a play again of a stream keeps
+        the play's ``PlaySessionId``, which the stream's URL carries and the
+        server pings and closes a transcode by. An adopted claim keeps its
+        own."""
+        claim.setdefault("Playback", uuid.uuid4().hex)
         with self._lock:
             self._item = claim
             self._file = playing
