@@ -277,8 +277,8 @@ def test_a_stop_is_answered_within_one_attempt(monkeypatch):
 def test_a_stop_waits_out_an_attachment_already_past_its_check(monkeypatch, quick):
     """The player stops the chase before it takes up the next playback (a
     play again of the stream, the stream menu's restart). A worker paused
-    between its check and the attachment finishes on the playback it
-    checked before the stop returns, and none attaches after it."""
+    between its check and the attachment is waited out, and attaches
+    nothing once the stop is asked for."""
     live = item()
     checked, go = threading.Event(), threading.Event()
 
@@ -302,9 +302,38 @@ def test_a_stop_waits_out_an_attachment_already_past_its_check(monkeypatch, quic
     stopper.join(timeout=5.0)
 
     assert not stopper.is_alive()
-    assert player.added == ["/tmp/eng.srt"]  # on the playback it checked
-    chase._attach(attachment(3), "/tmp/fra.srt")
-    assert player.added == ["/tmp/eng.srt"]
+    assert player.added == [] and player.republished == []
+
+
+def test_a_stop_that_gives_up_waiting_still_attaches_nothing_after_it(
+    monkeypatch, quick
+):
+    """A worker held past STOP_WAIT_SECONDS between its check and the
+    attachment, while the next playback is taken up, attaches nothing."""
+    monkeypatch.setattr(latesubs, "STOP_WAIT_SECONDS", 0.05)
+    started = item()
+    checked, go = threading.Event(), threading.Event()
+
+    class PausingPlayer(FakePlayer):
+        def current_item(self):
+            live = self._live  # the check passes on this playback
+            checked.set()
+            assert go.wait(5.0)
+            return live
+
+    player = PausingPlayer(started)
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+    chase = latesubs.LateSubtitles(object(), player, started, [attachment(2)])
+    chase.start()
+    assert checked.wait(5.0)
+
+    chase.stop()  # gives up after STOP_WAIT_SECONDS
+    player._live = item(session="ps1")  # a play again of the stream
+    go.set()
+    chase._thread.join(timeout=5.0)
+
+    assert not chase._thread.is_alive()
+    assert player.added == [] and player.republished == []
 
 
 def test_a_fetch_that_raises_never_reaches_the_player(monkeypatch, quick):
