@@ -195,6 +195,10 @@ class LateSubtitles:
             )
             return
 
+        # Each call into Kodi asks again: a stop that gave up waiting
+        # (STOP_WAIT_SECONDS) may have let the next playback be taken up.
+        if self._cancel.is_set():
+            return
         self._player.setSubtitles(path)
         # Kodi appends it to the subtitle list, and on a transcode that list is
         # exactly the attached one — nothing is demuxed — so recording it in
@@ -210,7 +214,11 @@ class LateSubtitles:
         )
         # Republished before anything is selected, so the stream menu marks
         # and switches the right row against the list this just extended.
+        if self._cancel.is_set():
+            return
         self._player.republish_streams(live)
+        if self._cancel.is_set():
+            return
         if not self._requested:
             # Landed the way it would have landed on time.
             self._player.apply_default_tracks()
