@@ -338,6 +338,49 @@ def test_a_stop_that_gives_up_waiting_still_attaches_nothing_after_it(
     assert player.added == [] and player.republished == []
 
 
+def test_a_track_attached_as_the_chase_is_stopped_is_still_published(
+    monkeypatch, quick
+):
+    """The viewer picking another track stops the chase on the same
+    playback: a track already on it is published, and nothing is selected
+    for it."""
+    live = item(attached=[])
+    player = FakePlayer(live)
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+
+    def attached_then_stopped(path):
+        player.added.append(path)
+        chase._cancel.set()
+
+    player.setSubtitles = attached_then_stopped
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(chase)
+
+    assert player.added == ["/tmp/eng.srt"]
+    assert player.republished == [live]
+    assert live["Streams"]["Attached"] == [2]
+    assert player.applied == 0
+
+
+def test_a_track_attached_as_the_playback_moves_on_is_not_published(monkeypatch, quick):
+    live = item(attached=[])
+    player = FakePlayer(live)
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+
+    def attached_then_replayed(path):
+        player.added.append(path)
+        chase._cancel.set()
+        player._live = item(session="ps1")  # a play again of the stream
+
+    player.setSubtitles = attached_then_replayed
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(chase)
+
+    assert player.republished == [] and player.applied == 0
+
+
 def test_a_fetch_that_raises_never_reaches_the_player(monkeypatch, quick):
     """Nothing here may raise into the service: this runs beside a playback
     that must not notice it."""

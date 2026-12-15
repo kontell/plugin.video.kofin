@@ -403,7 +403,11 @@ class PulseScheduler(object):
     # ------------------------------------------------------------------
 
     def _arm(self, claim):
-        """Bind to the playing item's route, or note that it has none."""
+        """Bind to the playing item's route, or note that it has none. A
+        pulse of the playback before it is cut first, on its own route: a
+        play again of a stream re-arms without a stop between, on the same
+        route file."""
+        self.cancel("a new playback")
         self._session_id = _playback_of(claim)
         self._window = []
         self._pulse = None
