@@ -2237,8 +2237,8 @@ msgid "What Kofin 0.29 means for your Kodi version, and what to do before upgrad
 msgstr "Co Kofin 0.29 znamená pro vaši verzi Kodi a co udělat před aktualizací."
 
 msgctxt "#30858"
-msgid "Kodi 21 \"Omega\" stays on this version. Kofin 0.96 and later need Kodi 22 or newer."
-msgstr "Kodi 21 \"Omega\" zůstává na této verzi. Kofin 0.96 a novější vyžaduje Kodi 22 nebo novější."
+msgid "Kodi 21 \"Omega\" stays on this version. Kofin 1.0.0 and later need Kodi 22 or newer."
+msgstr "Kodi 21 \"Omega\" zůstává na této verzi. Kofin 1.0.0 a novější vyžaduje Kodi 22 nebo novější."
 
 msgctxt "#30859"
 msgid "To upgrade:"
@@ -2257,8 +2257,8 @@ msgid "In Kodi's add-on list, open Kofin, select Update or Versions and install 
 msgstr "V seznamu doplňků Kodi otevřete Kofin, vyberte Aktualizovat nebo Verze a nainstalujte nejnovější verzi. Pak se přihlaste a vyberte knihovny k synchronizaci."
 
 msgctxt "#30863"
-msgid "If Kofin has already upgraded to 0.96 without a clean, library sync stays off. To fix that, do one of these:"
-msgstr "Pokud se Kofin již aktualizoval na 0.96 bez vyčištění, synchronizace knihovny zůstane vypnutá. Chcete-li to napravit, proveďte jednu z těchto možností:"
+msgid "If Kofin has already upgraded to 1.0.0 without a clean, library sync stays off. To fix that, do one of these:"
+msgstr "Pokud se Kofin již aktualizoval na 1.0.0 bez vyčištění, synchronizace knihovny zůstane vypnutá. Chcete-li to napravit, proveďte jednu z těchto možností:"
 
 msgctxt "#30864"
 msgid "Open Kofin in Kodi's add-on list, select Versions and choose 0.29, then follow the steps above."
