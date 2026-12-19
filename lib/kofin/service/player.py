@@ -1,15 +1,18 @@
 """Playback reporting for kofin's own plays.
 
 The player owns its progress ticker (10s cadence), so the service loop does no
-playback polling. Foreign playback (anything not in the play queue) is ignored.
+playback polling. Foreign playback (anything not in the play queue, nor a
+stream of kofin's own played again) is ignored.
 """
 
 from __future__ import annotations
 
+import copy
 import queue
 import threading
 from contextlib import AbstractContextManager
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Callable
 
 import xbmc
@@ -219,6 +222,50 @@ class PartsPlay:
         return item
 
 
+class Replays:
+    """The plays this generation claimed, by the files Kodi named for them
+    and the streams they resolved to, newest last.
+
+    Kodi saves a played item's state into its playlist entry
+    (``CSaveFileState``'s update of the item), resolved stream included, and
+    plays that entry again from the stream without asking the add-on: a
+    Previous, a repeat, the entry picked again. Nothing is queued for such a
+    start, and it is the same play of the same item again."""
+
+    KEPT = 64
+
+    def __init__(self) -> None:
+        self._plays: list[tuple[tuple[str, ...], JsonDict]] = []
+
+    def remember(self, claim: JsonDict, playing: str) -> None:
+        """Keep ``claim`` as it was queued, before the play moves it. A live
+        play's stream is closed with it, so it is not kept."""
+        if claim.get("LiveStreamId") or claim.get("Live"):
+            return
+        files = tuple(file for file in (playing, str(claim.get("Path") or "")) if file)
+        plays = []
+        for kept, play in self._plays:
+            # A name the new play shares (a song's listed URL) is the new
+            # play's now; a stream of the older one's own is still the older.
+            kept = tuple(
+                file
+                for file in kept
+                if not any(state.same_file(file, other) for other in files)
+            )
+            if kept:
+                plays.append((kept, play))
+        self._plays = plays
+        self._plays.append((files, copy.deepcopy(claim)))
+        del self._plays[: -self.KEPT]
+
+    def replay(self, playing: str) -> JsonDict | None:
+        """A fresh copy of the play of ``playing``, or None."""
+        for files, play in reversed(self._plays):
+            if any(state.same_file(playing, file) for file in files):
+                return copy.deepcopy(play)
+        return None
+
+
 class _Reporter(threading.Thread):
     """One FIFO worker for every server-bound playback report.
 
@@ -299,6 +346,7 @@ class Player(xbmc.Player):
         self._reporter = _Reporter()
         self._reporter.start()
         self._last_live_sweep = 0.0
+        self._replays = Replays()
         # Raised by stop_threads, and every Kodi callback is ignored from then
         # on. Kodi calls a Player until the object is freed, and a stopped
         # generation outlives its run (Service.onNotification says why).
@@ -361,7 +409,12 @@ class Player(xbmc.Player):
 
     def _take_up(self, claim: JsonDict, playing: str) -> None:
         """Make ``claim``, taken while Kodi played ``playing``, the playback
-        reported on."""
+        reported on. ``Playback`` names this playback for what follows it
+        (late subtitles, SyncPlay's tempo): a play again of a stream keeps
+        the play's ``PlaySessionId``, which the stream's URL carries and the
+        server pings and closes a transcode by. An adopted claim keeps its
+        own."""
+        claim.setdefault("Playback", uuid.uuid4().hex)
         with self._lock:
             self._item = claim
             self._file = playing
@@ -1129,6 +1182,7 @@ class Player(xbmc.Player):
                         claimed = state.claim_play_item_of(queued)
                 if claimed is not None:
                     outcome = "claimed"
+                    self._replays.remember(claimed, current_file)
                     break
                 if (
                     kind != "video"
@@ -1137,7 +1191,13 @@ class Player(xbmc.Player):
                 ):
                     waited += 0.25
                     continue
-                # A file is playing but nothing is queued: foreign playback.
+                # A file is playing but nothing is queued: a stream of an
+                # earlier play started again (Replays), or foreign playback.
+                claimed = self._replays.replay(current_file)
+                if claimed is not None:
+                    claimed["CurrentPosition"] = self._time_now() or 0.0
+                    outcome = "replayed"
+                    break
                 outcome = "foreign" if kind == "video" else "backfill missed"
                 break
             if monitor.waitForAbort(0.5):

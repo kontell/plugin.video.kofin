@@ -231,6 +231,18 @@ def test_a_track_that_arrives_after_its_playback_is_not_attached(monkeypatch, qu
     assert player.added == [] and player.republished == []
 
 
+def test_a_track_is_not_attached_to_a_play_again_of_its_stream(monkeypatch, quick):
+    """A play again of a stream keeps its play session, and is a playback of
+    its own."""
+    started = item(session="ps1")
+    player = FakePlayer(item(session="ps1"))
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(latesubs.LateSubtitles(object(), player, started, [attachment(2)]))
+
+    assert player.added == [] and player.republished == []
+
+
 def test_nothing_is_attached_once_playback_has_stopped(monkeypatch, quick):
     player = FakePlayer(None)
     monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
@@ -260,6 +272,111 @@ def test_a_stop_is_answered_within_one_attempt(monkeypatch):
     chase.stop()
     chase._thread.join(timeout=5.0)
     assert not chase._thread.is_alive()
+
+
+def test_a_stop_waits_out_an_attachment_already_past_its_check(monkeypatch, quick):
+    """The player stops the chase before it takes up the next playback (a
+    play again of the stream, the stream menu's restart). A worker paused
+    between its check and the attachment is waited out, and attaches
+    nothing once the stop is asked for."""
+    live = item()
+    checked, go = threading.Event(), threading.Event()
+
+    class PausingPlayer(FakePlayer):
+        def current_item(self):
+            checked.set()
+            assert go.wait(5.0)
+            return self._live
+
+    player = PausingPlayer(live)
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+    chase.start()
+    assert checked.wait(5.0)
+
+    stopper = threading.Thread(target=chase.stop)
+    stopper.start()
+    stopper.join(timeout=0.2)
+    assert stopper.is_alive()  # the stop waits for the worker past its check
+    go.set()
+    stopper.join(timeout=5.0)
+
+    assert not stopper.is_alive()
+    assert player.added == [] and player.republished == []
+
+
+def test_a_stop_that_gives_up_waiting_still_attaches_nothing_after_it(
+    monkeypatch, quick
+):
+    """A worker held past STOP_WAIT_SECONDS between its check and the
+    attachment, while the next playback is taken up, attaches nothing."""
+    monkeypatch.setattr(latesubs, "STOP_WAIT_SECONDS", 0.05)
+    started = item()
+    checked, go = threading.Event(), threading.Event()
+
+    class PausingPlayer(FakePlayer):
+        def current_item(self):
+            live = self._live  # the check passes on this playback
+            checked.set()
+            assert go.wait(5.0)
+            return live
+
+    player = PausingPlayer(started)
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+    chase = latesubs.LateSubtitles(object(), player, started, [attachment(2)])
+    chase.start()
+    assert checked.wait(5.0)
+
+    chase.stop()  # gives up after STOP_WAIT_SECONDS
+    player._live = item(session="ps1")  # a play again of the stream
+    go.set()
+    chase._thread.join(timeout=5.0)
+
+    assert not chase._thread.is_alive()
+    assert player.added == [] and player.republished == []
+
+
+def test_a_track_attached_as_the_chase_is_stopped_is_still_published(
+    monkeypatch, quick
+):
+    """The viewer picking another track stops the chase on the same
+    playback: a track already on it is published, and nothing is selected
+    for it."""
+    live = item(attached=[])
+    player = FakePlayer(live)
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+
+    def attached_then_stopped(path):
+        player.added.append(path)
+        chase._cancel.set()
+
+    player.setSubtitles = attached_then_stopped
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(chase)
+
+    assert player.added == ["/tmp/eng.srt"]
+    assert player.republished == [live]
+    assert live["Streams"]["Attached"] == [2]
+    assert player.applied == 0
+
+
+def test_a_track_attached_as_the_playback_moves_on_is_not_published(monkeypatch, quick):
+    live = item(attached=[])
+    player = FakePlayer(live)
+    chase = latesubs.LateSubtitles(object(), player, live, [attachment(2)])
+
+    def attached_then_replayed(path):
+        player.added.append(path)
+        chase._cancel.set()
+        player._live = item(session="ps1")  # a play again of the stream
+
+    player.setSubtitles = attached_then_replayed
+    monkeypatch.setattr(latesubs.subtitles, "fetch_to", lambda *a, **k: "/tmp/eng.srt")
+
+    run(chase)
+
+    assert player.republished == [] and player.applied == 0
 
 
 def test_a_fetch_that_raises_never_reaches_the_player(monkeypatch, quick):
