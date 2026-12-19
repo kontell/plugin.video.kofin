@@ -1,3 +1,5 @@
+from urllib.parse import parse_qsl
+
 import pytest
 import xbmcgui
 
@@ -536,6 +538,10 @@ class ResumeListItem:
     def __init__(self):
         self.tag = ResumeTagRecorder()
         self.path = ""
+        self.properties = {}
+
+    def setProperty(self, key, value):
+        self.properties[key] = value
 
     def getVideoInfoTag(self):
         return self.tag
@@ -1348,3 +1354,165 @@ def test_downloaded_file_answers_only_for_a_finished_download(offline_env):
 
     (media / "m.mkv").unlink()
     assert play_module.downloaded_file("m1") is None  # the file went away
+
+
+# -- multi-part items -----------------------------------------------------------
+
+
+class PartsApi(ResumeApi):
+    """A two-file movie: the server lists the second file as an item."""
+
+    def __init__(self, item, parts=None, fail=False):
+        super().__init__(item)
+        self.parts = parts if parts is not None else [{"Id": "p2", "Name": "Part 2"}]
+        self.fail = fail
+        self.asked = []
+
+    def additional_parts(self, item_id):
+        self.asked.append(item_id)
+        if self.fail:
+            raise play.JellyfinError("boom")
+        return {"Items": self.parts}
+
+
+class QueueEntry:
+    def __init__(self, path):
+        self.path = path
+
+    def getPath(self):
+        return self.path
+
+
+class VideoQueue:
+    """Kodi's video playlist, playing ``entries[position]``."""
+
+    def __init__(self, entries, position):
+        self.entries = [QueueEntry(path) for path in entries]
+        self.position = position
+        self.added = []
+
+    def __call__(self, kind):
+        assert kind == play.xbmc.PLAYLIST_VIDEO
+        return self
+
+    def getposition(self):
+        return self.position
+
+    def size(self):
+        return len(self.entries)
+
+    def __getitem__(self, index):
+        return self.entries[index]
+
+    def add(self, url, li=None, index=-1):
+        self.added.append((url, index))
+        self.entries.insert(index, QueueEntry(url))
+
+
+MOVIE_URL = "plugin://plugin.video.kofin/?mode=play&id=m1"
+
+
+@pytest.fixture
+def parts_env(resume_env, monkeypatch):
+    movie = {
+        "Id": "m1",
+        "Type": "Movie",
+        "Name": "A Movie",
+        "PartCount": 2,
+        "RunTimeTicks": 1500 * 10_000_000,
+        "UserData": {},
+    }
+    api = PartsApi(movie)
+    api.http = None
+
+    class ApiFactory:
+        @staticmethod
+        def for_plugin(creds):
+            return api
+
+    monkeypatch.setattr(play, "Api", ApiFactory)
+    resume_env["api"] = api
+    queue = VideoQueue([MOVIE_URL], 0)
+    monkeypatch.setattr(play.xbmc, "PlayList", queue)
+    resume_env["queue"] = queue
+    return resume_env
+
+
+def claim_of(env):
+    return play.state.claim_play_item(env["li"].path)
+
+
+def test_a_multi_part_movie_queues_its_parts_behind_the_entry_kodi_resolves(
+    parts_env,
+):
+    run_play({"id": "m1", "transcode": "1", "bitrate": "8", "audioindex": "3"}, True)
+
+    queue = parts_env["queue"]
+    assert len(queue.added) == 1
+    url, index = queue.added[0]
+    assert index == 1
+    query = dict(parse_qsl(url.split("?", 1)[1]))
+    # Served as the play asked, and on the part's own tracks.
+    assert query == {"mode": "play", "id": "p2", "transcode": "1", "bitrate": "8"}
+    claim = claim_of(parts_env)
+    assert claim["Parts"] == [{"Id": "p2", "Url": url}]
+    assert claim["PartsQueued"] is True
+
+
+def test_a_play_outside_the_playlist_leaves_the_parts_to_the_service(parts_env):
+    parts_env["queue"].position = -1
+
+    run_play({"id": "m1"}, True)
+
+    assert parts_env["queue"].added == []
+    claim = claim_of(parts_env)
+    assert [part["Id"] for part in claim["Parts"]] == ["p2"]
+    assert claim["PartsQueued"] is False
+
+
+def test_a_restart_does_not_queue_the_parts_twice(parts_env):
+    queue = parts_env["queue"]
+    queue.entries.append(QueueEntry(play.part_url("p2", play_request({}))))
+
+    run_play({"id": "m1", "audioindex": "2", "startticks": "100"}, False)
+
+    assert queue.added == []
+    assert claim_of(parts_env)["PartsQueued"] is True
+
+
+def test_a_group_start_queues_no_parts(parts_env):
+    # SyncPlay names where it starts; its group queues what plays.
+    run_play({"id": "m1", "startticks": "0"}, False)
+
+    assert parts_env["queue"].added == []
+    assert claim_of(parts_env)["PartsQueued"] is False
+
+
+def test_parts_the_server_will_not_list_cost_the_parts_not_the_play(parts_env):
+    parts_env["api"].fail = True
+
+    run_play({"id": "m1"}, False)
+
+    assert parts_env["resolved"]
+    assert "Parts" not in claim_of(parts_env)
+
+
+def test_the_parts_are_those_of_the_version_that_plays(parts_env):
+    run_play({"id": "m1", "mediasourceid": "v2"}, False)
+
+    assert parts_env["api"].asked == ["v2"]
+
+
+def test_a_single_file_asks_for_no_parts(parts_env):
+    parts_env["api"]._item["PartCount"] = None
+
+    run_play({"id": "m1"}, False)
+
+    assert parts_env["api"].asked == []
+    assert parts_env["queue"].added == []
+
+
+def play_request(params):
+    from kofin.plugin.router import Request
+
+    return Request("plugin://x/", 1, params, False)
