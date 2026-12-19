@@ -1380,12 +1380,12 @@ def test_finish_offers_local_remove_only_without_the_delete_prompt(monkeypatch):
     monkeypatch.setattr(player, "offer_delete", lambda item: True)
     monkeypatch.setattr(player, "offer_remove_download", lambda item: offered.append(1))
     player._item = _watched_download_item()
-    player._finish()
+    player._finish(ended=True)
     assert offered == []  # the server prompt ran; never two dialogs
 
     player._item = _watched_download_item()
     monkeypatch.setattr(player, "offer_delete", lambda item: False)
-    player._finish()
+    player._finish(ended=True)
     assert offered == [1]
 
 
@@ -1609,3 +1609,210 @@ def test_a_track_queued_ahead_is_held_by_the_url_kodi_named(monkeypatch):
         ("stopped", "ps1"),
         ("playing", "again"),
     ]
+
+
+# -- multi-part items -----------------------------------------------------------
+
+
+def _parts_play(monkeypatch, queued=True):
+    """A player that claims a three-file movie's first file, and records the
+    offers and part starts it makes."""
+    player, api = make_player(monkeypatch, url="http://s/m1")
+    offered = []
+    started = []
+    monkeypatch.setattr(player, "offer_delete", lambda item: offered.append(item))
+    monkeypatch.setattr(player, "offer_remove_download", lambda item: False)
+    monkeypatch.setattr(player, "_start_parts", lambda urls: started.append(urls))
+    monkeypatch.setattr(
+        "kofin.service.player.spawn_once",
+        lambda current, target, name, *args: target(*args),
+    )
+    queue_item(
+        url="http://s/m1",
+        Name="A Movie",
+        CanDelete=True,
+        Runtime=100 * 10_000_000,
+        Parts=[{"Id": "p2", "Url": "plugin://p2"}, {"Id": "p3", "Url": "plugin://p3"}],
+        PartsQueued=queued,
+    )
+    player.onPlayBackStarted()
+    return player, offered, started
+
+
+def _play_part(monkeypatch, player, part_id, position=95.0):
+    url = "http://s/" + part_id
+    state.push_play_item(
+        {
+            "Id": part_id,
+            "Type": "Video",
+            "Path": url,
+            "PlayMethod": "DirectStream",
+            "PlaySessionId": "ps-" + part_id,
+            "MediaSourceId": part_id,
+            "DeviceId": "dev1",
+            "Runtime": 100 * 10_000_000,
+            "CurrentPosition": position,
+        }
+    )
+    monkeypatch.setattr(player, "getPlayingFile", lambda: url)
+    player.onPlayBackStarted()
+    claim = player.current_item()
+    claim["CurrentPosition"] = position
+    return claim
+
+
+def test_the_offers_wait_for_the_last_part_and_are_about_the_item(monkeypatch):
+    player, offered, started = _parts_play(monkeypatch)
+    player.current_item()["CurrentPosition"] = 99.0
+    player.onPlayBackEnded()
+    assert offered == []  # the movie goes on
+
+    claim = _play_part(monkeypatch, player, "p2")
+    assert claim["PartOf"] == "m1"
+    player.onPlayBackEnded()
+    assert offered == []
+
+    _play_part(monkeypatch, player, "p3", position=97.0)
+    player.onPlayBackEnded()
+    assert started == []  # Kodi played the queued parts itself
+    assert len(offered) == 1
+    item = offered[0]
+    assert (item["Id"], item["Type"], item["Name"], item["CanDelete"]) == (
+        "m1",
+        "Movie",
+        "A Movie",
+        True,
+    )
+    # Watched as far as the last part got.
+    assert item["CurrentPosition"] == 97.0
+    assert item["Runtime"] == 100 * 10_000_000
+
+
+def test_a_stop_part_way_through_offers_nothing(monkeypatch):
+    player, offered, _started = _parts_play(monkeypatch)
+    player.onPlayBackEnded()
+    _play_part(monkeypatch, player, "p2")
+    player.onPlayBackStopped()
+    assert offered == []
+
+
+def test_parts_kodi_could_not_queue_are_started_when_the_first_ends(monkeypatch):
+    player, offered, started = _parts_play(monkeypatch, queued=False)
+    player.onPlayBackEnded()
+    assert started == [["plugin://p2", "plugin://p3"]]
+    assert offered == []
+
+
+def test_a_first_file_stopped_starts_no_part(monkeypatch):
+    player, _offered, started = _parts_play(monkeypatch, queued=False)
+    player.onPlayBackStopped()
+    assert started == []
+
+
+def test_a_group_member_starts_no_part(monkeypatch):
+    player, _offered, started = _parts_play(monkeypatch, queued=False)
+    player._syncplay_group_active = True
+    player.onPlayBackEnded()
+    assert started == []
+
+
+def test_a_part_restarted_goes_on_with_the_item(monkeypatch):
+    player, _offered, _started = _parts_play(monkeypatch)
+    player.onPlayBackEnded()
+    _play_part(monkeypatch, player, "p2")
+    player.onPlayBackStopped()  # the stream menu's restart stops it first
+    claim = _play_part(monkeypatch, player, "p2")
+    assert claim["PartOf"] == "m1"
+
+
+def test_another_play_ends_the_item(monkeypatch):
+    player, offered, _started = _parts_play(monkeypatch)
+    player.onPlayBackStopped()
+    claim = _play_part(monkeypatch, player, "p3")
+    assert "PartOf" not in claim
+    player.onPlayBackEnded()
+    # A video of its own, offered as itself.
+    assert [item["Id"] for item in offered] == ["p3"]
+
+
+def _recording_offers(monkeypatch, player):
+    offered, started = [], []
+    monkeypatch.setattr(player, "offer_delete", lambda item: offered.append(item))
+    monkeypatch.setattr(player, "offer_remove_download", lambda item: False)
+    monkeypatch.setattr(player, "_start_parts", lambda urls: started.append(urls))
+    return offered, started
+
+
+def test_a_restart_in_the_first_file_goes_on_with_the_movie(monkeypatch):
+    monkeypatch.setattr(
+        "kofin.service.player.spawn_once",
+        lambda current, target, name, *args: target(*args),
+    )
+    handing_over(
+        monkeypatch,
+        url="http://s/m1",
+        Name="A Movie",
+        Runtime=100 * 10_000_000,
+        Parts=[{"Id": "p2", "Url": "plugin://p2"}, {"Id": "p3", "Url": "plugin://p3"}],
+        PartsQueued=False,
+    )
+    new, _api = adopting(monkeypatch, playing="http://s/m1")
+    offered, started = _recording_offers(monkeypatch, new)
+
+    new.adopt()
+    new.current_item()["CurrentPosition"] = 99.0
+    monkeypatch.setattr(new, "isPlaying", lambda: False)
+    new.onPlayBackEnded()
+
+    assert started == [["plugin://p2", "plugin://p3"]]
+    assert offered == []
+
+
+def test_a_restart_in_the_last_part_offers_the_movie(monkeypatch):
+    old, _offered, _started = _parts_play(monkeypatch)
+    old.onPlayBackEnded()
+    _play_part(monkeypatch, old, "p2")
+    old.onPlayBackEnded()
+    _play_part(monkeypatch, old, "p3")
+    drain(old)
+    old.stop_threads()
+
+    new, _api = adopting(monkeypatch, playing="http://s/p3")
+    offered, _started = _recording_offers(monkeypatch, new)
+    new.adopt()
+    assert new.current_item()["PartOf"] == "m1"
+    new.current_item()["CurrentPosition"] = 97.0
+    monkeypatch.setattr(new, "isPlaying", lambda: False)
+    new.onPlayBackEnded()
+
+    assert [(item["Id"], item["Name"]) for item in offered] == [("m1", "A Movie")]
+
+
+def test_a_stopped_generation_starts_no_part(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    touched = []
+
+    class Playlist:
+        def __init__(self, kind):
+            pass
+
+        def clear(self):
+            touched.append("clear")
+
+        def add(self, url):
+            touched.append(url)
+
+    monkeypatch.setattr("kofin.service.player.xbmc.PlayList", Playlist)
+    monkeypatch.setattr(
+        "kofin.service.player.kodirpc.call",
+        lambda method, params=None: touched.append(method),
+    )
+    player._stopped = True
+
+    player._start_parts(["plugin://p2"])
+
+    assert touched == []
+
+    player._stopped = False
+    player._start_parts(["plugin://p2"])
+    assert touched == ["clear", "plugin://p2", "Player.Open"]
