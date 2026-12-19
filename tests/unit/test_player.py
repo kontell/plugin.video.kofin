@@ -83,7 +83,7 @@ def drain(player):
     assert player._reporter.flush(5)
 
 
-def queue_item(url="http://s/stream", method="DirectStream"):
+def queue_item(url="http://s/stream", method="DirectStream", **extra):
     state.push_play_item(
         {
             "Id": "m1",
@@ -97,6 +97,7 @@ def queue_item(url="http://s/stream", method="DirectStream"):
             "AudioStreamIndex": 1,
             "SubtitleStreamIndex": None,
             "CurrentPosition": 10.0,
+            **extra,
         }
     )
 
@@ -170,6 +171,123 @@ def test_foreign_playback_is_ignored(monkeypatch):
     player.onPlayBackStopped()
     drain(player)
     assert api.calls == []
+
+
+def test_a_stream_kodi_plays_again_from_its_playlist_is_reported(monkeypatch):
+    """Kodi keeps a played entry's resolved stream in its playlist and plays
+    it again without asking the add-on (a Previous, a repeat): nothing is
+    queued for it, and it is the item played again, from where Kodi starts
+    it."""
+    player, api = make_player(monkeypatch)
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
+    queue_item()
+    player.onPlayBackStarted()
+    player.onPlayBackStopped()
+
+    player.onPlayBackStarted()
+    drain(player)
+
+    assert player.current_item()["Id"] == "m1"
+    assert [kind for kind, _data in api.calls] == ["playing", "stopped", "playing"]
+    again = api.calls[-1][1]
+    assert again["ItemId"] == "m1"
+    assert again["PlaySessionId"] == "ps1"
+    assert again["PositionTicks"] == 0
+    player.onPlayBackStopped()
+    drain(player)
+    assert api.calls[-1][0] == "stopped"
+
+
+def test_a_play_again_starts_from_the_play_as_it_was_queued(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    queue_item()
+    player.onPlayBackStarted()
+    player.current_item()["Paused"] = True
+    player.current_item()["Streams"] = {"changed": True}
+    player.onPlayBackStopped()
+
+    monkeypatch.setattr(player, "isPlaying", lambda: True)
+    player.onPlayBackStarted()
+
+    again = player.current_item()
+    assert again["CurrentPosition"] == 42.0
+    assert "Streams" not in again
+    # Each start of it is a play of its own.
+    player.onPlayBackStopped()
+    player.onPlayBackStarted()
+    assert player.current_item() is not again
+
+
+def test_a_queued_play_of_the_stream_wins_over_playing_it_again(monkeypatch):
+    player, api = make_player(monkeypatch)
+    queue_item()
+    player.onPlayBackStarted()
+    player.onPlayBackStopped()
+    queue_item(PlaySessionId="ps2")
+
+    player.onPlayBackStarted()
+    drain(player)
+
+    assert api.calls[-1][1]["PlaySessionId"] == "ps2"
+
+
+def test_a_live_stream_is_not_played_again(monkeypatch):
+    """The stop closes a live play's stream."""
+    player, api = make_player(monkeypatch)
+    queue_item(LiveStreamId="ls1")
+    player.onPlayBackStarted()
+    player.onPlayBackStopped()
+    drain(player)
+    calls = len(api.calls)
+
+    player.onPlayBackStarted()
+    drain(player)
+
+    assert player.current_item() is None
+    assert api.calls[calls:] == []
+
+
+def test_the_plays_kept_for_playing_again_are_bounded():
+    from kofin.service.player import Replays
+
+    replays = Replays()
+    for n in range(Replays.KEPT + 1):
+        replays.remember({"Id": str(n), "Path": "http://s/%d" % n}, "")
+    replays.remember({"Id": "again", "Path": "http://s/5"}, "")
+
+    assert replays.replay("http://s/0") is None
+    assert replays.replay("http://s/1")["Id"] == "1"
+    assert replays.replay("http://s/5")["Id"] == "again"
+
+
+def test_a_stream_resolved_twice_under_one_name_keeps_both_to_play_again():
+    """Kodi can name two plays of an item by one listed URL, each resolved
+    to a stream of its own that Kodi may keep and play again."""
+    from kofin.service.player import Replays
+
+    listed = "plugin://plugin.video.kofin/?mode=play&id=m1"
+    replays = Replays()
+    replays.remember({"Id": "m1", "PlaySessionId": "a", "Path": "http://s/a"}, listed)
+    replays.remember({"Id": "m1", "PlaySessionId": "b", "Path": "http://s/b"}, listed)
+
+    assert replays.replay("http://s/a")["PlaySessionId"] == "a"
+    assert replays.replay("http://s/b")["PlaySessionId"] == "b"
+    assert replays.replay(listed)["PlaySessionId"] == "b"
+
+
+def test_each_playback_is_named_and_a_play_again_is_a_new_one(monkeypatch):
+    player, _api = make_player(monkeypatch)
+    monkeypatch.setattr(player, "isPlaying", lambda: False)
+    queue_item()
+    player.onPlayBackStarted()
+    first = player.current_item()["Playback"]
+    player.onPlayBackStopped()
+
+    player.onPlayBackStarted()
+
+    again = player.current_item()
+    assert again["PlaySessionId"] == "ps1"
+    assert again["Playback"] and again["Playback"] != first
 
 
 def test_a_stopped_player_leaves_the_claim_to_the_live_one(monkeypatch):

@@ -4,6 +4,7 @@ v0.29.4
 - The next episodes are queued for download half way through a downloaded episode
 - Blu-ray and DVD ISO files play as discs
 - Movies split across several files (-disc1, -disc2) play every part in turn
+- An item played again from Kodi's playlist (Previous, repeat) reports its progress to Jellyfin
 
 v0.29.3
 - A README on the Account tab explains the move to Kofin 0.96

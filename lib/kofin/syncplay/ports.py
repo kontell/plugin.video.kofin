@@ -34,6 +34,8 @@ class Claim(TypedDict, total=False):
     RunTimeTicks: int
     PlayMethod: str
     PlaySessionId: str
+    # kofin's own playback of the item (service/player.py).
+    Playback: str
     Tempo: Dict[str, Any]
 
 

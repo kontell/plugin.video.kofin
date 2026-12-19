@@ -2237,8 +2237,8 @@ msgid "What Kofin 0.29 means for your Kodi version, and what to do before upgrad
 msgstr "Kofin 0.29 對你的 Kodi 版本代表什麼，以及升級前要做什麼。"
 
 msgctxt "#30858"
-msgid "Kodi 21 \"Omega\" stays on this version. Kofin 0.96 and later need Kodi 22 or newer."
-msgstr "Kodi 21 \"Omega\" 繼續使用此版本。Kofin 0.96 及更新版本需要 Kodi 22 或更新版本。"
+msgid "Kodi 21 \"Omega\" stays on this version. Kofin 1.0.0 and later need Kodi 22 or newer."
+msgstr "Kodi 21 \"Omega\" 繼續使用此版本。Kofin 1.0.0 及更新版本需要 Kodi 22 或更新版本。"
 
 msgctxt "#30859"
 msgid "To upgrade:"
@@ -2257,8 +2257,8 @@ msgid "In Kodi's add-on list, open Kofin, select Update or Versions and install 
 msgstr "在 Kodi 的附加元件清單中開啟 Kofin，選擇「更新」或「版本」，然後安裝最新版本。接著登入並選擇要同步的媒體庫。"
 
 msgctxt "#30863"
-msgid "If Kofin has already upgraded to 0.96 without a clean, library sync stays off. To fix that, do one of these:"
-msgstr "如果 Kofin 未經清理就已升級到 0.96，媒體庫同步將保持關閉。若要解決此問題，請執行下列其中一項："
+msgid "If Kofin has already upgraded to 1.0.0 without a clean, library sync stays off. To fix that, do one of these:"
+msgstr "如果 Kofin 未經清理就已升級到 1.0.0，媒體庫同步將保持關閉。若要解決此問題，請執行下列其中一項："
 
 msgctxt "#30864"
 msgid "Open Kofin in Kodi's add-on list, select Versions and choose 0.29, then follow the steps above."

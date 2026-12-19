@@ -121,7 +121,7 @@ def open_settings(request: Request) -> None:
 
 def readme(request: Request) -> None:
     """Account tab button: which Kodi stays on this version, and the way to
-    0.96, which cannot use a library this version filed."""
+    1.0.0, which cannot use a library this version filed."""
     text = settings.localized
     xbmcgui.Dialog().textviewer(
         text(30856),

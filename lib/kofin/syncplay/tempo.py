@@ -128,6 +128,13 @@ GIVEUP_SPREAD = 3.0
 #################################################################################################
 
 
+def _playback_of(claim):
+    """What one playback of an item is: its play session and, for kofin's
+    own claim, the playback the service took it up as. A play again of a
+    stream keeps its play session."""
+    return claim.get("PlaySessionId"), claim.get("Playback")
+
+
 def plan_pulse(residual_ms, rate_max=RATE_MAX_DEFAULT):
     """The (rate, seconds) pulse that closes ``residual_ms``, or None.
 
@@ -372,7 +379,7 @@ class PulseScheduler(object):
         self.queue_secs = OMEGA_QUEUE_SECS
         self.budget_ms = BUDGET_DEFAULT_MS
         self.rate_max = RATE_MAX_DEFAULT
-        self._session_id = None  # PlaySessionId the scheduler is armed for
+        self._session_id = None  # the playback armed for (_playback_of)
         self._window = []
         self._pulse = None  # the running pulse: its remaining writes
         self._awaiting = None  # a write waiting for the add-on's state line
@@ -396,8 +403,12 @@ class PulseScheduler(object):
     # ------------------------------------------------------------------
 
     def _arm(self, claim):
-        """Bind to the playing item's route, or note that it has none."""
-        self._session_id = claim.get("PlaySessionId")
+        """Bind to the playing item's route, or note that it has none. A
+        pulse of the playback before it is cut first, on its own route: a
+        play again of a stream re-arms without a stop between, on the same
+        route file."""
+        self.cancel("a new playback")
+        self._session_id = _playback_of(claim)
         self._window = []
         self._pulse = None
         self._awaiting = None
@@ -492,7 +503,7 @@ class PulseScheduler(object):
         if not claim:
             return None
 
-        if claim.get("PlaySessionId") != self._session_id:
+        if _playback_of(claim) != self._session_id:
             self._arm(claim)
 
         if self.file is None or self._gave_up:
