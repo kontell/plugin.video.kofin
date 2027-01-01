@@ -11,6 +11,7 @@ details call each to confirm, so the kinds the scanner derives are patched
 in batches and then read back in one listing per library.
 """
 
+import hashlib
 import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
@@ -34,7 +35,7 @@ from .kinds import (
 from .readback import OWN_FOLDER
 from .records import Record
 from . import downloaded
-from .store import Mapping, hash_matches, payload_hash
+from .store import Mapping, encode, hash_matches, payload_hash
 
 if TYPE_CHECKING:
     from .native import Native
@@ -930,8 +931,8 @@ class Applier:
         """Acknowledge a patch against the row read back after it.
 
         A field Kodi took and did not keep fails the row, and the pass with
-        it. When the retry reads the same back for the same payload, the row
-        is acknowledged with the field on record: a value Kodi cannot hold
+        it. When the retry reads the same value back for the same payload, the
+        row is acknowledged with both on record: a value Kodi cannot hold
         would otherwise fail every pass for ever, and a pass that never
         completes compares the whole library on each. A later compare, a
         repair's, sends the field again and settles at once if nothing
@@ -945,29 +946,36 @@ class Applier:
             if not matches(row, {key: value})
         ]
         if fields:
+            held = {key: told(row.get(key), patch.compare[key]) for key in fields}
             error = RuntimeError(
-                "%s detail readback differs: %s" % (record.kind, ", ".join(fields))
+                "%s detail readback differs: %s"
+                % (record.kind, ", ".join("%s is %s" % pair for pair in held.items()))
             )
             if not ESSENTIAL.isdisjoint(fields) or not self._refused(
-                record, fields, error
+                record, held, error
             ):
                 raise error
-            applied = dict(applied, refused=fields)
+            applied = dict(applied, refused=held)
         self.ack(record.item_id, record.generation, patch.kodi_id, applied, record.kind)
 
-    def _refused(self, record: Record, fields: list[str], error: RuntimeError) -> bool:
-        """Whether Kodi has refused these fields of the item before: on
-        record since an earlier compare, or the failure its last pass stored
-        for this very payload (a new payload clears it)."""
+    def _refused(
+        self, record: Record, held: dict[str, str], error: RuntimeError
+    ) -> bool:
+        """Whether Kodi has read these fields of the item back like this
+        before: on record since an earlier compare, or in the failure its last
+        pass stored for this very payload (a new payload clears it). A value
+        that moved between the two was written by something else, and is no
+        refusal."""
         mapping = self.mapping(record.item_id)
-        if mapping and set(fields) <= set(mapping.applied.get("refused") or ()):
+        settled = mapping.applied.get("refused") if mapping else None
+        if isinstance(settled, dict) and held.items() <= settled.items():
             return True
         state = self.store.state(record.item_id)
         if state is None or state.error != reason(error):
             return False
         LOG.warning(
             "Kodi does not keep the %s sent for %s %s; the row is left as it is",
-            " and ".join(fields),
+            " and ".join(held),
             record.kind.lower(),
             record.item_id,
         )
@@ -1067,6 +1075,18 @@ class Applier:
                 raise
             except Exception as error:
                 self.fail(record, error, errors)
+
+
+def told(actual: Any, wanted: Any) -> str:
+    """What Kodi reads back for a field, of an art or a ratings dict the
+    names that were sent: short enough for a log line, and the same text for
+    the same value alone."""
+    if isinstance(wanted, dict) and isinstance(actual, dict):
+        actual = {name: actual.get(name) for name in wanted}
+    text = encode(actual)
+    if len(text) <= 60:
+        return text
+    return "%s... (%s)" % (text[:40], hashlib.sha256(text.encode()).hexdigest()[:8])
 
 
 def reason(error: Exception) -> str:

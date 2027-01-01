@@ -1228,7 +1228,7 @@ def test_a_field_kodi_does_not_keep_fails_one_pass_and_settles(
         assert not warned
         backend.reconcile()
         assert not store.pending()
-        assert store.mapping("a").applied["refused"] == ["tagline"]
+        assert store.mapping("a").applied["refused"] == {"tagline": '""'}
         assert warned == [
             "Kodi does not keep the tagline sent for movie a; the row is left as it is"
         ]
@@ -1248,6 +1248,42 @@ def test_a_field_kodi_does_not_keep_fails_one_pass_and_settles(
     backend.reconcile(repair=True)
     assert kodi.owned("Movie")["a"]["tagline"] == "New"
     assert "refused" not in store.mapping("a").applied
+
+
+def test_a_value_that_moves_between_two_tries_is_no_refusal(
+    store, backend, kodi, monkeypatch
+):
+    """Something else writes the row: the field is sent until Kodi has read
+    the same back twice, on the retry as on a later compare."""
+    store.publish([movie()], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", "tagline")
+    store.publish([movie(Taglines=["New"])], library=LIB)
+    row = kodi.owned("Movie")["a"]
+    for held in ("One", "Two"):
+        row["tagline"] = held
+        with pytest.raises(RuntimeError, match='differs: tagline is "%s"' % held):
+            backend.reconcile()
+    backend.reconcile()
+    assert store.mapping("a").applied["refused"] == {"tagline": '"Two"'}
+    row["tagline"] = "Three"
+    with pytest.raises(RuntimeError, match='differs: tagline is "Three"'):
+        backend.reconcile(repair=True)
+    backend.reconcile()
+    assert not store.pending()
+
+
+def test_what_kodi_reads_back_is_told_in_a_line():
+    """The same text for the same value alone, and of a dict only what was
+    sent: a poster Kodi took from elsewhere says nothing of the one it did
+    not keep."""
+    assert patch.told("2016-01-01", "20180915") == '"2016-01-01"'
+    assert patch.told(None, "x") == "null"
+    art = {"poster": "image://a/", "fanart": "image://b/"}
+    assert patch.told(art, {"poster": "http://p"}) == '{"poster":"image://a/"}'
+    long, other = "a plot " * 40, "a plot " * 40 + "!"
+    assert patch.told(long, "") != patch.told(other, "")
+    assert len(patch.told(long, "")) < 60
 
 
 def test_a_new_payload_is_given_its_own_retry(store, backend, kodi, monkeypatch):
@@ -1310,7 +1346,7 @@ def test_an_album_picture_kodi_does_not_keep_settles_too(
         backend.reconcile()
     backend.reconcile()
     assert not store.pending()
-    assert store.mapping(album_id).applied["refused"] == ["description"]
+    assert list(store.mapping(album_id).applied["refused"]) == ["description"]
 
 
 RELEASED = pytest.mark.parametrize(
