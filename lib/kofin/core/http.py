@@ -366,6 +366,7 @@ class Http:
         ``HttpError``.
         """
         import requests
+        from urllib3.exceptions import ReadTimeoutError
 
         if retries is None:
             retries = METHOD_RETRIES.get(method.upper(), 0)
@@ -373,15 +374,22 @@ class Http:
         def attempt() -> requests.Response:
             # Redirects reach run_ladder's 3xx refusal like they do on the
             # stdlib transport, instead of being followed here alone.
-            return self.session().request(
-                method,
-                url,
-                headers=headers,
-                params=params,
-                json=json_body,
-                timeout=timeout or DEFAULT_TIMEOUT,
-                allow_redirects=False,
-            )
+            try:
+                return self.session().request(
+                    method,
+                    url,
+                    headers=headers,
+                    params=params,
+                    json=json_body,
+                    timeout=timeout or DEFAULT_TIMEOUT,
+                    allow_redirects=False,
+                )
+            except requests.ConnectionError as error:
+                # requests calls an answer that stops half way a lost
+                # connection, and only one that never began a timeout.
+                if error.args and isinstance(error.args[0], ReadTimeoutError):
+                    raise requests.ReadTimeout(error) from error
+                raise
 
         response: requests.Response = run_ladder(
             method,

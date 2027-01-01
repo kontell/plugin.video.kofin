@@ -115,11 +115,15 @@ class Pace:
         self.widest = widest
         self.size = bounds.first
         self.width = 1
-        # The answers to pages asked for at this width, which began no sooner
-        # than ``_since``, and the items a second of the width below while
-        # this one is on trial.
-        self._taken: list[Answer] = []
+        # The most items a page has brought.
+        self.brought = 0
+        # The pages asked for at this width, which began no sooner than
+        # ``_since``: how many have answered, and the items and the seconds
+        # of the last of them. Never the answers, which hold a page's rows.
+        self._shown = 0
+        self._last: deque[tuple[int, float]] = deque()
         self._since = 0.0
+        # The items a second of the width below while this one is on trial.
         self._below: Optional[float] = None
         self._again = AGAIN
         self._setbacks = 0
@@ -131,7 +135,7 @@ class Pace:
         last one's rates are no measure of it."""
         if self._below is not None:
             self.width -= 1
-        self._taken, self._since, self._below = [], 0.0, None
+        self._start_over(0.0)
         self._setbacks = self._pages = 0
         self._most = 1
 
@@ -148,6 +152,7 @@ class Pace:
         """A page came back."""
         self._setbacks = 0
         self._pages += 1
+        self.brought = max(self.brought, answer.items)
         self._fit(answer)
         if answer.began < self._since:
             return  # asked for beside another number of pages
@@ -157,16 +162,19 @@ class Pace:
         page = answer.page
         if answer.total is not None and page.start + page.limit >= answer.total:
             return  # the last one is short, and lists slowly for that alone
-        self._taken.append(answer)
-        if len(self._taken) < ROUNDS * self.width:
+        self._shown += 1
+        self._last.append((answer.items, answer.took))
+        if self._shown < ROUNDS * self.width:
             return
+        while len(self._last) > ROUNDS * self.width:
+            self._last.popleft()
         # Every page in flight lists its items in the time it takes.
-        taken = self._taken[-ROUNDS * self.width :]
-        rate = self.width * sum(a.items for a in taken) / sum(a.took for a in taken)
+        items, seconds = map(sum, zip(*self._last))
+        rate = self.width * items / seconds
         if self._below is not None and rate < PAYS * self._below:
             self._turn(self.width - 1, answer, for_good=True)
             return
-        if self._below is None and len(self._taken) >= self._again * self.width:
+        if self._below is None and self._shown >= self._again * self.width:
             if self.width > 1:
                 self._again *= 2
                 self._turn(self.width - 1, answer)
@@ -197,9 +205,13 @@ class Pace:
         """Another number of pages in flight from ``answer`` on; ``for_good``
         where more of them did not pay, which are not tried again."""
         self.width = width
-        self._taken, self._since, self._below = [], answer.ended, None
+        self._start_over(answer.ended)
         if for_good:
             self.widest, self._again = width, AGAIN
+
+    def _start_over(self, since: float) -> None:
+        self._shown, self._since, self._below = 0, since, None
+        self._last.clear()
 
     def setback(self, failed: Sequence[Answer]) -> float:
         """Pages went unanswered or were put off: one page at a time from
@@ -222,7 +234,7 @@ class Pace:
                 asked = BUSY_REST * 2 ** (self._setbacks - 1)
             rest = max(rest, min(asked, BUSY_MOST))
         self.width = self.widest = 1
-        self._taken, self._below = [], None
+        self._start_over(self._since)
         return rest
 
     def cut(self, page: Page) -> list[Page]:
@@ -251,9 +263,12 @@ def walk(
     ``pace`` has it.
 
     A listing without a ``total`` has its first page asked for alone, whose
-    answer says how long it is; one that brings fewer items than both the
-    page and the listing hold is the most the server hands out at once.
-    ``pause(seconds)`` waits, and answers True when the listing is to stop.
+    answer says how long it is. Where a page brings fewer items than both it
+    and the listing hold, and no page brought more, that is the most the
+    server hands out at once: the rest is asked for again, and no page is
+    longer from there. After a longer one it is a page cut short, which the
+    caller has to refuse. ``pause(seconds)`` waits, and answers True when the
+    listing is to stop.
 
     A page is asked for as soon as any other has answered, before that one
     is handed over, so that the server works while its items are taken.
@@ -277,6 +292,20 @@ def walk(
         cursor += page.limit
         return page
 
+    def capped(answer: Answer) -> Answer:
+        nonlocal cursor
+        start, limit = answer.page
+        held = min(limit, (answer.total or 0) - start)
+        if not max(1, pace.brought) <= answer.items < held:
+            return answer
+        pace.cap(answer.items)
+        if cursor == start + limit:
+            cursor = start + answer.items
+        else:
+            rest = Page(start + answer.items, held - answer.items)
+            again.extendleft(reversed(pace.cut(rest)))
+        return answer._replace(page=Page(start, answer.items))
+
     def take() -> Iterator[Answer]:
         nonlocal handed
         while handed in ready:
@@ -299,15 +328,12 @@ def walk(
         answer = pages.answer()
         flying -= 1
         if answer.error is None:
-            ready[answer.page.start] = answer
-            pace.answered(answer)
             if total is None:
                 total = answer.total or 0
                 cursor = start + answer.page.limit
-                if 0 < answer.items < min(cursor, total) - start:
-                    pace.cap(answer.items)
-                    cursor = start + answer.items
-                    ready[start] = answer._replace(page=Page(start, answer.items))
+            answer = capped(answer)
+            ready[answer.page.start] = answer
+            pace.answered(answer)
             continue
         # The server is at work on the others too: nothing more is asked of it
         # before they have answered.
@@ -316,6 +342,7 @@ def walk(
         failed, fatal = [], None
         for answer in answers:
             if answer.error is None:
+                answer = capped(answer)
                 ready[answer.page.start] = answer
             elif overran(answer.error) or busy(answer.error):
                 failed.append(answer)
