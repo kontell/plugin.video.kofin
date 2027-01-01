@@ -1035,7 +1035,9 @@ What remains is kofin's own:
 - **A listing asks for as much as the server answers in time, and there is no setting for it**
   (`backends/api/pace.py`, `library.fetch_kind`). A page is sized to take about five seconds,
   and one more is asked for beside it, up to three, only while that lists a tenth more items a
-  second. Jellyfin finishes a page nobody waits for any more (`ItemsController.GetItems` never
+  second. Whichever page answers first is replaced at once: sent out in rounds, each waiting for
+  the slowest of its pages, they listed a quick server's songs 17 % slower than three fixed
+  pages in flight did on the Bravia, and no slower as a window. Jellyfin finishes a page nobody waits for any more (`ItemsController.GetItems` never
   looks at the request's abort), so a page that times out is never replayed: two hundred movies
   at a time, three at once and three replays each left twelve pages running on a Raspberry Pi
   server and listed nothing (#509). The listing rests as long as the page was given, then asks
