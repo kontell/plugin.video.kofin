@@ -219,6 +219,8 @@ PLAYER = "plugin://plugin.video.youtube/play/?video_id="
         ("http://youtube.com/watch?v=dQw4w9WgXcQ&t=42s", PLAYER + "dQw4w9WgXcQ"),
         ("https://m.youtube.com/watch?app=m&v=dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
         (" https://youtu.be/dQw4-9W_XcQ?si=x ", PLAYER + "dQw4-9W_XcQ"),
+        ("HTTPS://YOUTU.BE/dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
+        ("https://WWW.YouTube.com/watch?v=dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
         ("https://www.youtube.com/shorts/dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
         ("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
         (
@@ -233,6 +235,7 @@ PLAYER = "plugin://plugin.video.youtube/play/?video_id="
         ("https://vimeo.com/123456", ""),
         ("plugin://plugin.video.kofin/?mode=delete&id=1", ""),
         ("smb://nas/trailer.mp4", ""),
+        ("http:///trailer.mp4", ""),
         ("https://[broken", ""),
         ("", ""),
         (None, ""),
@@ -246,6 +249,7 @@ def test_the_first_trailer_that_plays_is_the_one():
     item = {
         "RemoteTrailers": [
             {"Url": "https://www.youtube.com/watch?v="},
+            {"Url": "http:///trailer.mp4"},
             None,
             {"Url": "https://youtu.be/dQw4w9WgXcQ"},
             {"Url": "https://youtu.be/aaaaaaaaaaa"},
