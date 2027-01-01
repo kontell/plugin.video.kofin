@@ -134,6 +134,12 @@ def test_an_account_that_blocks_unrated_titles_has_its_listing():
     assert names(rated.items(account, ALL, "PG")) == [8, 6, 4]
 
 
+def test_an_unknown_rating_shows_such_an_account_no_more_than_it_may_see():
+    account = Jellyfin(LIBRARY, own=13, blocks=True)
+    assert names(rated.items(account, ALL, "nonsense")) == [8, 6, 4, 3]
+    assert names(account.items({})["Items"]) == [8, 6, 4, 3, 2]
+
+
 def test_a_node_of_so_many_finds_them_past_the_titles_it_passes_over():
     """Twenty-five of the newest, when the newest sixty have no rating yet."""
     titles = [(title(500 - n), None if n < 60 else "PG") for n in range(400)]
