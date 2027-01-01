@@ -19,6 +19,7 @@ import xbmc
 import xbmcgui
 
 from kofin.core.log import Logger
+from kofin.core.release import release_year
 from kofin.plugin import listitems
 from kofin.sync.model import ratings as shared_ratings, streams_and_runtime
 from . import paths
@@ -65,8 +66,6 @@ def convert_to_local(date: Union[str, datetime]) -> str:
 
 
 MUSIC = ("Audio", "MusicAlbum", "MusicArtist")
-# Jellyfin's "no date" for music: year 1, 0001-01-01.
-NO_YEAR = 1
 FAVORITE_TAG = {
     "Movie": "Favorite movies",
     "Series": "Favorite tvshows",
@@ -630,7 +629,7 @@ def details(
         data.update(
             plotoutline=item.get("ShortOverview") or "",
             tagline=next(iter(item.get("Taglines") or []), ""),
-            year=int(item.get("ProductionYear") or 0),
+            year=release_year(item),
             country=item.get("ProductionLocations") or [],
             director=_people(item, "Director"),
             writer=_people(item, "Writer"),
@@ -653,7 +652,7 @@ def details(
         )
     elif kind == "MusicVideo":
         data.update(
-            year=int(item.get("ProductionYear") or 0),
+            year=release_year(item),
             premiered=_date(item.get("PremiereDate")),
             genre=item.get("Genres") or [],
             studio=[s["Name"] for s in item.get("Studios") or []],
@@ -774,11 +773,6 @@ def credited_artists(album: dict[str, Any]) -> list[str]:
     return result
 
 
-def song_year(item: dict[str, Any]) -> int:
-    year = _int(item.get("ProductionYear"))
-    return year if year > NO_YEAR else 0
-
-
 def song_tags(
     item: dict[str, Any], album: Optional[dict[str, Any]] = None
 ) -> dict[str, Any]:
@@ -798,7 +792,8 @@ def song_tags(
         size = _int(sources[0].get("Size"))
     providers = item.get("ProviderIds") or {}
     album_providers = album.get("ProviderIds") or {}
-    year = song_year(item)
+    # A song without a year has Jellyfin's "no date", 0001-01-01.
+    year = release_year(item)
     release = _date(item.get("PremiereDate")) if year else ""
     return {
         "title": (item.get("Name") or "").strip(ASCII_SPACE),

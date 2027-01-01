@@ -13,6 +13,7 @@ import xbmcgui
 
 from kofin.core import settings
 from kofin.core.log import Logger
+from kofin.core.release import release_year
 from kofin.core.urls import play_path, plugin_url
 
 LOG = Logger(__name__)
@@ -346,8 +347,9 @@ def _fill_video(
         tag.setPlot(item["Overview"])
     if item.get("Taglines"):
         tag.setTagLine(item["Taglines"][0])
-    if item.get("ProductionYear"):
-        tag.setYear(int(item["ProductionYear"]))
+    year = release_year(item)
+    if year:
+        tag.setYear(year)
     if item.get("PremiereDate"):
         premiered = str(item["PremiereDate"])[:10]
         tag.setPremiered(premiered)
@@ -464,8 +466,9 @@ def _fill_music(li: xbmcgui.ListItem, item: JsonDict) -> None:
         tag.setAlbumArtist(item["AlbumArtist"])
     if item.get("Album"):
         tag.setAlbum(item["Album"])
-    if item.get("ProductionYear"):
-        tag.setYear(int(item["ProductionYear"]))
+    year = release_year(item)
+    if year:
+        tag.setYear(year)
     if item.get("RunTimeTicks"):
         tag.setDuration(int(item["RunTimeTicks"] // 10_000_000))
     if item.get("IndexNumber") is not None:

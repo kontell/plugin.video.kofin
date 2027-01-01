@@ -1194,6 +1194,75 @@ def test_rpc_acceptance_without_patch_cannot_confirm(store, backend, kodi):
     assert store.state("a").desired == 2
 
 
+RELEASED = pytest.mark.parametrize(
+    "make, kind", [(movie, "Movie"), (musicvideo, "MusicVideo")]
+)
+
+
+def _release(kodi, kind):
+    row = next(iter(kodi.owned(kind).values()))
+    return row["year"], row["premiered"]
+
+
+@RELEASED
+def test_a_date_sent_for_a_year_settles_as_its_year(store, backend, kodi, make, kind):
+    """Jellyfin takes the number in a file's date tag for the year, and Kodi
+    reads a year back only at four characters."""
+    store.publish([make("a", ProductionYear=20180915)], library=LIB)
+    backend.reconcile()
+    assert not store.pending()
+    assert _release(kodi, kind) == (2018, "")
+
+
+@RELEASED
+def test_a_year_the_server_drops_leaves_the_row(store, backend, kodi, make, kind):
+    """Kodi ignores a year of 0, and an empty date leaves a bare year."""
+    store.publish([make("a", ProductionYear=2018)], library=LIB)
+    backend.reconcile()
+    assert _release(kodi, kind) == (2018, "")
+    store.publish([make("a")], library=LIB)
+    backend.reconcile()
+    assert not store.pending()
+    assert _release(kodi, kind) == (0, "")
+
+
+@RELEASED
+@pytest.mark.parametrize("year", [2019, None])
+def test_a_date_the_server_drops_gives_way_to_its_year(
+    store, backend, kodi, make, kind, year
+):
+    """A full date outranks a year sent after it, so it is cleared first."""
+    dated = make("a", ProductionYear=2018, PremiereDate="2018-09-15T00:00:00Z")
+    store.publish([dated], library=LIB)
+    backend.reconcile()
+    assert _release(kodi, kind) == (2018, "2018-09-15")
+    store.publish([make("a", ProductionYear=year)], library=LIB)
+    backend.reconcile()
+    assert not store.pending()
+    assert _release(kodi, kind) == (year or 0, "")
+
+
+@RELEASED
+def test_a_release_that_did_not_move_clears_nothing(store, backend, kodi, make, kind):
+    """The one date the server dropped while the year still holds costs no
+    call of its own, and neither does a new year on a bare one."""
+    setter = "VideoLibrary.Set%sDetails" % kind
+    dated = make("a", ProductionYear=2018, PremiereDate="2018-09-15T00:00:00Z")
+    store.publish([dated], library=LIB)
+    backend.reconcile()
+    store.publish([make("a", ProductionYear=2018, Overview="New")], library=LIB)
+    backend.reconcile()
+    assert len(methods(kodi, setter)) == 1
+    assert _release(kodi, kind) == (2018, "2018-09-15")
+    store.publish([make("b", ProductionYear=2018)], library=LIB2)
+    backend.reconcile()
+    kodi.calls.clear()
+    store.publish([make("b", ProductionYear=2019)], library=LIB2)
+    backend.reconcile()
+    assert len(methods(kodi, setter)) == 1
+    assert not store.pending()
+
+
 def test_stale_native_id_never_removes_foreign_content(store, backend, kodi):
     store.publish([movie(), movie("b")], library=LIB)
     backend.reconcile()

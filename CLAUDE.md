@@ -584,6 +584,14 @@ What remains is kofin's own:
   box, which does not) and `SetEpisodeDetails`/`SetTVShowDetails` ignore an empty string, so a
   desired `""` never matches the row: 187 items re-patched on every pass. `metadata.details`
   drops an empty `dateadded`, `premiered` or `firstaired` key.
+- **A year is four digits or none** (`core/release.py::release_year`, the one reading of
+  `ProductionYear`). Jellyfin takes the number in a file's date tag for the year, so a music
+  video tagged `20180915` arrives with that as its year, and Kodi reads a release year back
+  only at four characters: sent whole it read back 0 and failed every pass. Movies and music
+  videos keep one release date, a full date or a bare year, where a full date outranks a year
+  sent after it and a year of 0 is ignored. So a year the server moved or dropped while it has
+  no premiere date needs the row's date cleared first, in a call of its own
+  (`patch.release_steps`).
 - **The progress bar paints once a second at most and never per item**
   (`backends/api/progress.py`). `DialogProgressBG.update` waits on Kodi's app thread; the
   applier calls `step` per item and the bar decides whether to paint. The same setting passes

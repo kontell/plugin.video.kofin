@@ -61,6 +61,27 @@ def filed_under(file, rule):
     raise RuntimeError("Kodi refused the filter")
 
 
+# The kinds Kodi keeps one release date for.
+RELEASED = ("Movie", "MusicVideo")
+
+
+def release(row, sent):
+    """The release date and year a row reads back once ``sent`` is stored:
+    one column, a full date or a number, which reads back as a year only at
+    four characters. A full date outranks a year sent after it, a year of 0
+    is ignored, and an empty date takes a full date off and leaves a bare
+    year (SetMovieDetails, CVideoInfoTag::SetYear, SetDetailsForMovie)."""
+    date, year = row.get("premiered") or "", row.get("year") or 0
+    if "premiered" in sent:
+        if sent["premiered"]:
+            date, year = sent["premiered"], int(sent["premiered"][:4])
+        elif date:
+            date, year = "", 0
+    elif sent.get("year") and not date:
+        year = sent["year"] if len(str(sent["year"])) == 4 else 0
+    return {"premiered": date, "year": year}
+
+
 class Kodi:
     def __init__(self, store):
         self.store = store
@@ -157,6 +178,8 @@ class Kodi:
             features=capabilities.features(),
         )
         row[METHODS[kind][0]] = self._id()
+        if kind in RELEASED:
+            row.update(release({}, row))
         if kind == "Movie":
             row.setdefault("set", "")
         if kind == "Series":
@@ -1026,6 +1049,8 @@ class Kodi:
                             else:
                                 merged[name] = value
                         values[field] = merged
+                if kind in RELEASED:
+                    values.update(release(row, values))
                 if kind == "Movie" and values.get("set"):
                     self._set_row(values["set"])
                 if kind == "Season" and values.get("title") == "":
