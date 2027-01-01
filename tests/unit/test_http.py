@@ -1,5 +1,7 @@
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -138,6 +140,47 @@ def test_a_paced_request_left_unanswered_is_not_sent_again(monkeypatch):
     with pytest.raises(http.TimedOut):
         transport.request("GET", "http://s/Items", paced=True)
     assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("paced", [True, False])
+def test_an_answer_that_stops_half_way_is_a_timeout_too(paced):
+    """Once the headers have come, requests calls the silence after them a
+    lost connection."""
+    asked, over = [], threading.Event()
+
+    class Stalls(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "99")
+            self.end_headers()
+            self.wfile.write(b'{"Items": [')
+            self.wfile.flush()
+            over.wait(10)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Stalls)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(http.ServerUnreachable) as raised:
+            http.Http().request(
+                "GET",
+                "http://127.0.0.1:%d/Items" % server.server_port,
+                timeout=(5, 0.1),
+                retries=2,
+                paced=paced,
+            )
+    finally:
+        over.set()
+        server.shutdown()
+        server.server_close()
+    assert isinstance(raised.value, http.TimedOut) is paced
+    assert len(asked) == (1 if paced else 3)
 
 
 def test_a_paced_request_rides_out_a_lost_connection(monkeypatch):
