@@ -5,6 +5,7 @@ import json
 import random
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -351,6 +352,45 @@ def test_a_server_that_caps_its_pages_sets_their_size():
     assert handed == [(at, min(7, 40 - at)) for at in range(0, 40, 7)]
 
 
+@pytest.mark.parametrize("width", [1, 3])
+@pytest.mark.parametrize(
+    "bounds, most", [(VIDEO, 25), (VIDEO, 30), (VIDEO, 50), (MUSIC, 100), (MUSIC, 250)]
+)
+def test_a_cap_is_found_however_late_a_page_runs_into_it(bounds, most, width):
+    """Pages grow, and the first may be short of it: the rest of each page
+    cut is asked for again, every row once and in order."""
+    pacing = Pace(bounds)
+    pacing.width = width
+    server = Scripted(1210, most=most, took=1.0)
+    at = 0
+    for start, items in server.list(pacing):
+        assert start == at
+        at += items
+    assert at == 1210
+    assert (pacing.size, pacing.bounds.most) == (most, most)
+    over = [page for page in server.asked if page.limit > most]
+    assert len(over) <= pace.WIDEST
+
+
+def test_a_page_cut_short_after_a_longer_one_is_no_cap():
+    """The server has handed out as many at once: the caller, which proves
+    deletions by the listing, is given the page as it is."""
+
+    class Loses(Scripted):
+        def answer(self):
+            answer = super().answer()
+            lost = answer.page.start == 50
+            return answer._replace(items=answer.items - lost)
+
+    pacing = Pace(VIDEO._replace(most=25))
+    handed = list(walk(Loses(100, took=1.0), pacing, lambda seconds: False))
+    assert [(a.page.limit, a.items) for a in handed] == [(25, 25)] * 2 + [
+        (25, 24),
+        (25, 25),
+    ]
+    assert pacing.bounds.most == 25
+
+
 def test_the_next_page_is_asked_for_before_the_last_is_taken():
     server = Scripted(60)
     server.list(Pace(VIDEO))
@@ -381,6 +421,12 @@ def test_a_listing_gone_on_with_begins_where_it_is_told():
         for answer in walk(capped, Pace(VIDEO), capped.rest, start=80)
     ]
     assert handed == [(80, 7), (87, 7), (94, 6)]
+    late = Scripted(300, most=40, took=1.0)
+    at = 110
+    for answer in walk(late, Pace(VIDEO), late.rest, start=at):
+        assert answer.page.start == at
+        at += answer.items
+    assert at == 300
 
 
 def test_a_listing_of_known_length_asks_for_no_more_than_it():
@@ -495,6 +541,23 @@ def test_a_wider_one_that_paid_has_to_show_it_again_ever_more_rarely():
     for _ in range(80):
         answers(4.0 * pacing.width)
     assert pacing.width == 1 and pacing.widest == 1
+
+
+@pytest.mark.parametrize("widest", [1, 3])
+def test_no_page_is_kept_for_what_it_told(widest):
+    """A page holds its rows as the server sent them, and a listing is
+    hundreds of pages."""
+
+    class Rows(list):
+        pass
+
+    pacing, kept = Pace(MUSIC, widest), []
+    for at in range(200):
+        rows = Rows()
+        kept.append(weakref.ref(rows))
+        pacing.answered(Answer(Page(at, 100), rows, 100, 99999, None, at, at + 1.0))
+        del rows
+    assert not any(ref() is not None for ref in kept)
 
 
 def test_a_trial_left_open_by_one_listing_is_not_judged_by_the_next():
