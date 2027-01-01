@@ -493,7 +493,9 @@ def queue_step(item_id: str) -> Optional[str]:
     Kodi moves its position and resolves the entry before it tells anyone
     that the one playing has ended or stopped, so the service still holds
     that play, and it is the entry beside this one. A play the viewer chose
-    finds none held, or one that is not in the queue beside it.
+    finds none held, or one that is not in the queue beside it. An entry Kodi
+    plays again from the stream it kept never gets here, and plays in the
+    version it was played in (service/player.Replays).
     """
     playing = state.get_playing_id()
     playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
