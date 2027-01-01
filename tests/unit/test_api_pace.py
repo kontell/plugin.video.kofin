@@ -152,6 +152,19 @@ def test_a_slow_server_is_listed_in_small_pages_one_at_a_time():
     assert sum(1 for p in server.asked if p.limit) < 1935 / 15
 
 
+@pytest.mark.parametrize("seed", [1, 3, 4, 5, 8])
+def test_a_server_that_was_only_starting_is_not_asked_for_three_for_ever(seed):
+    """Four times as slow as it will be when the first pages are asked for,
+    so each page more in flight seems to pay. It has one core, and none does."""
+    server = Modelled(
+        1935, 0.3, 0.25, lambda n: n, lambda now: max(1, 4 - now / 20), 0.25
+    )
+    server.chance = random.Random(seed)
+    pacing = server.list()
+    assert server.widest == pace.WIDEST
+    assert pacing.width == 1 and pacing.size > 12
+
+
 def test_a_server_that_slows_down_half_way_is_waited_for():
     """Eight times slower for three minutes, as a library scan makes it: the
     page that went unanswered is not asked for again while it still runs."""
@@ -436,6 +449,21 @@ def test_a_wider_one_is_judged_by_its_own_pages():
     answers(4.0)
     answers(4.0)
     assert pacing.width == 3 and pacing._below is None
+
+
+def test_a_wider_one_that_paid_has_to_show_it_again_ever_more_rarely():
+    pacing = Pace(VIDEO._replace(first=50, least=50, most=50), widest=2)
+    answers = Answers(pacing)
+    widths = []
+    for _ in range(60):
+        widths.append(pacing.width)
+        answers(4.0)  # two at once as quick as one
+    tried = [at for at in range(1, 60) if widths[at] < widths[at - 1]]
+    assert tried == [10, 28]
+    # It stops paying: undone at the next look, for good.
+    for _ in range(80):
+        answers(4.0 * pacing.width)
+    assert pacing.width == 1 and pacing.widest == 1
 
 
 def test_a_trial_left_open_by_one_listing_is_not_judged_by_the_next():

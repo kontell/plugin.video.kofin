@@ -30,6 +30,10 @@ WIDEST = 3
 PAYS = 1.1
 # Answers, for each page in flight, before their number is judged.
 ROUNDS = 2
+# And before one that paid has to show it again, twice as many each time it
+# does. A server that was busy or only starting when a width was tried lists
+# faster later for that alone.
+AGAIN = 8
 # Seconds to rest after a page went unanswered: as long as it was given.
 REST = DEFAULT_TIMEOUT[1]
 # A server that is busy without saying for how long: the first rest, doubled
@@ -117,8 +121,7 @@ class Pace:
         self._taken: list[Answer] = []
         self._since = 0.0
         self._below: Optional[float] = None
-        # A wider one that did not pay is not tried again.
-        self._settled = False
+        self._again = AGAIN
         self._setbacks = 0
         self._pages = 0
         self._most = 1
@@ -149,7 +152,7 @@ class Pace:
         if answer.began < self._since:
             return  # asked for beside another number of pages
         if self.width > 1 and answer.took > SLOW * TARGET:
-            self._turn(self.width - 1, answer, settled=self._below is not None)
+            self._turn(self.width - 1, answer, for_good=self._below is not None)
             return
         page = answer.page
         if answer.total is not None and page.start + page.limit >= answer.total:
@@ -161,13 +164,18 @@ class Pace:
         taken = self._taken[-ROUNDS * self.width :]
         rate = self.width * sum(a.items for a in taken) / sum(a.took for a in taken)
         if self._below is not None and rate < PAYS * self._below:
-            self._turn(self.width - 1, answer, settled=True)
+            self._turn(self.width - 1, answer, for_good=True)
             return
+        if self._below is None and len(self._taken) >= self._again * self.width:
+            if self.width > 1:
+                self._again *= 2
+                self._turn(self.width - 1, answer)
+                return
         self._below = None
         # Wider only once the size has found its place: a page that is still
         # growing lists faster for that alone.
         found = self.size < 1.5 * page.limit or self.size == self.bounds.most
-        if found and not self._settled and self.width < self.widest:
+        if found and self.width < self.widest:
             self._turn(self.width + 1, answer)
             self._below = rate
 
@@ -185,11 +193,13 @@ class Pace:
         fit = max(low, min(high, int(answer.items * TARGET / answer.took)))
         self.size = max(self.bounds.least, min(self.bounds.most, fit))
 
-    def _turn(self, width: int, answer: Answer, settled: bool = False) -> None:
-        """Another number of pages in flight from ``answer`` on."""
+    def _turn(self, width: int, answer: Answer, for_good: bool = False) -> None:
+        """Another number of pages in flight from ``answer`` on; ``for_good``
+        where more of them did not pay, which are not tried again."""
         self.width = width
         self._taken, self._since, self._below = [], answer.ended, None
-        self._settled = self._settled or settled
+        if for_good:
+            self.widest, self._again = width, AGAIN
 
     def setback(self, failed: Sequence[Answer]) -> float:
         """Pages went unanswered or were put off: one page at a time from
@@ -211,8 +221,8 @@ class Pace:
             if asked is None:
                 asked = BUSY_REST * 2 ** (self._setbacks - 1)
             rest = max(rest, min(asked, BUSY_MOST))
-        self.width = 1
-        self._taken, self._below, self._settled = [], None, True
+        self.width = self.widest = 1
+        self._taken, self._below = [], None
         return rest
 
     def cut(self, page: Page) -> list[Page]:
