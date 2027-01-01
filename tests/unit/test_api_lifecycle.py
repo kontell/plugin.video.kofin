@@ -1194,6 +1194,216 @@ def test_rpc_acceptance_without_patch_cannot_confirm(store, backend, kodi):
     assert store.state("a").desired == 2
 
 
+def _never_keeps(kodi, monkeypatch, method, field):
+    """A Kodi that answers OK to ``field`` and leaves the row as it was."""
+    real = kodi._rpc
+
+    def rpc(called, params=None):
+        if called == method:
+            params = {k: v for k, v in params.items() if k != field}
+        return real(called, params)
+
+    monkeypatch.setattr(kodi, "_rpc", rpc)
+
+
+def test_a_field_kodi_does_not_keep_fails_one_pass_and_settles(
+    store, backend, kodi, monkeypatch
+):
+    """The other rows are applied, the retry acknowledges the row with the
+    field on record, and only a compare sends it again."""
+    setter = "VideoLibrary.SetMovieDetails"
+    warned = []
+    monkeypatch.setattr(patch.LOG, "warning", lambda *a: warned.append(a[0] % a[1:]))
+    store.publish([movie(), movie("b")], library=LIB)
+    backend.reconcile()
+    with monkeypatch.context() as refusing:
+        _never_keeps(kodi, refusing, setter, "tagline")
+        store.publish(
+            [movie(Taglines=["New"]), movie("b", Overview="New")], library=LIB
+        )
+        with pytest.raises(RuntimeError, match="readback differs: tagline"):
+            backend.reconcile()
+        assert store.state("a").status == "pending"
+        assert store.state("b").status == "applied"
+        assert not warned
+        backend.reconcile()
+        assert not store.pending()
+        assert store.mapping("a").applied["refused"] == {"tagline": '"" for "New"'}
+        assert warned == [
+            "Kodi does not keep the tagline sent for movie a; the row is left as it is"
+        ]
+        kodi.calls.clear()
+        backend.reconcile()
+        assert not methods(kodi, setter)
+        # A repair compares every row: the field is sent again, once.
+        backend.reconcile(repair=True)
+        assert [p["movieid"] for p in methods(kodi, setter)] == [
+            store.mapping("a").kodi_id
+        ]
+        # So does an edit of anything else, which lands.
+        store.publish([movie(Taglines=["New"], Overview="Edited")], library=LIB)
+        backend.reconcile()
+        assert kodi.owned("Movie")["a"]["plot"] == "Edited"
+        assert len(warned) == 1
+    backend.reconcile(repair=True)
+    assert kodi.owned("Movie")["a"]["tagline"] == "New"
+    assert "refused" not in store.mapping("a").applied
+
+
+@pytest.mark.parametrize(
+    "field, server, ours, viewers",
+    [
+        ("tag", {"Tags": ["Old"]}, "Old", "Mine"),
+        ("art", {"ImageTags": {"Logo": "l"}}, "clearlogo", "banner"),
+        ("ratings", {"CommunityRating": 7.5}, "default", "mine"),
+    ],
+)
+def test_what_kodi_does_not_take_off_stays_kofins_to_take_off(
+    store, backend, kodi, monkeypatch, field, server, ours, viewers
+):
+    """A compare keeps what it takes for the viewer's, so an entry that came
+    off the server alone would stay on the settled row for good."""
+    store.publish([movie(**server)], library=LIB)
+    backend.reconcile()
+    row = kodi.owned("Movie")["a"]
+    if field == "tag":
+        row["tag"] = row["tag"] + [viewers]
+    else:
+        row[field] = dict(row[field], **{viewers: row[field][ours]})
+    with monkeypatch.context() as refusing:
+        _never_keeps(kodi, refusing, "VideoLibrary.SetMovieDetails", field)
+        store.publish([movie()], library=LIB)
+        with pytest.raises(RuntimeError, match="readback differs: %s is" % field):
+            backend.reconcile()
+        backend.reconcile()
+        assert not store.pending()
+        assert viewers not in store.mapping("a").applied["owned"][field]
+        backend.reconcile(repair=True)
+        assert {ours, viewers} <= set(kodi.owned("Movie")["a"][field])
+    backend.reconcile(repair=True)
+    left = set(kodi.owned("Movie")["a"][field])
+    assert viewers in left and ours not in left
+    assert ours not in store.mapping("a").applied["owned"][field]
+
+
+def test_a_value_that_moves_between_two_tries_is_no_refusal(
+    store, backend, kodi, monkeypatch
+):
+    """Something else writes the row: the field is sent until Kodi has read
+    the same back twice, on the retry as on a later compare."""
+    store.publish([movie()], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", "tagline")
+    store.publish([movie(Taglines=["New"])], library=LIB)
+    row = kodi.owned("Movie")["a"]
+    for held in ("One", "Two"):
+        row["tagline"] = held
+        told = 'differs: tagline is "%s" for "New"' % held
+        with pytest.raises(RuntimeError, match=told):
+            backend.reconcile()
+    backend.reconcile()
+    assert store.mapping("a").applied["refused"] == {"tagline": '"Two" for "New"'}
+    row["tagline"] = "Three"
+    with pytest.raises(RuntimeError, match='differs: tagline is "Three"'):
+        backend.reconcile(repair=True)
+    backend.reconcile()
+    assert not store.pending()
+
+
+def test_what_kodi_reads_back_is_told_in_a_line():
+    """The same text for the same value alone, and of a dict only what was
+    sent: a poster Kodi took from elsewhere says nothing of the one it did
+    not keep."""
+    assert patch.told("2016-01-01", "20180915") == '"2016-01-01"'
+    assert patch.told(None, "x") == "null"
+    art = {"poster": "image://a/", "fanart": "image://b/"}
+    assert patch.told(art, {"poster": "http://p"}) == '{"poster":"image://a/"}'
+    long, other = "a plot " * 40, "a plot " * 40 + "!"
+    assert patch.told(long, "") != patch.told(other, "")
+    assert len(patch.told(long, "")) < 60
+
+
+def test_a_new_payload_is_given_its_own_retry(store, backend, kodi, monkeypatch):
+    store.publish([movie()], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", "tagline")
+    for tagline in ("One", "Two"):
+        store.publish([movie(Taglines=[tagline])], library=LIB)
+        with pytest.raises(RuntimeError, match="readback differs: tagline"):
+            backend.reconcile()
+
+
+def test_another_value_for_a_field_once_refused_is_given_its_own_retry(
+    store, backend, kodi, monkeypatch
+):
+    """Kodi reads back what it did for the last one, which it may have kept
+    for a reason of that one's own."""
+    store.publish([movie()], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", "tagline")
+    for tagline in ("One", "Two"):
+        store.publish([movie(Taglines=[tagline])], library=LIB)
+        with pytest.raises(RuntimeError, match='is "" for "%s"' % tagline):
+            backend.reconcile()
+        backend.reconcile()
+        assert not store.pending()
+        refused = store.mapping("a").applied["refused"]
+        assert refused == {"tagline": '"" for "%s"' % tagline}
+
+
+@pytest.mark.parametrize(
+    "field, edit",
+    [
+        (
+            "lastplayed",
+            {
+                "UserData": {
+                    "Played": True,
+                    "PlayCount": 1,
+                    "LastPlayedDate": "2026-03-04T05:06:07Z",
+                }
+            },
+        ),
+        ("uniqueid", {"ProviderIds": {"Imdb": "tt2"}}),
+    ],
+)
+def test_play_state_and_ids_are_never_settled_without(
+    store, backend, kodi, monkeypatch, field, edit
+):
+    """An acknowledged play state the row does not hold would read as the
+    viewer's own edit, and the ids say whose row it is."""
+    played = {"Played": True, "PlayCount": 1, "LastPlayedDate": "2020-01-02T03:04:05Z"}
+    store.publish([movie(UserData=played)], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", field)
+    store.publish([movie(**dict({"UserData": played}, **edit))], library=LIB)
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="readback differs: " + field):
+            backend.reconcile()
+    assert store.state("a").status == "pending"
+    assert not store.local_pending()
+
+
+def test_an_album_picture_kodi_does_not_keep_settles_too(
+    store, backend, kodi, monkeypatch
+):
+    """The kinds confirmed by a listing of their library follow the rule."""
+    store.publish(album_bundle(), library=LIB2)
+    backend.reconcile()
+    album_id = next(i["Id"] for i in album_bundle() if i["Type"] == "MusicAlbum")
+    _never_keeps(kodi, monkeypatch, "AudioLibrary.SetAlbumDetails", "description")
+    edited = [
+        dict(i, Overview="New") if i["Type"] == "MusicAlbum" else i
+        for i in album_bundle()
+    ]
+    store.publish(edited, library=LIB2)
+    with pytest.raises(RuntimeError, match="readback differs: description"):
+        backend.reconcile()
+    backend.reconcile()
+    assert not store.pending()
+    assert list(store.mapping(album_id).applied["refused"]) == ["description"]
+
+
 RELEASED = pytest.mark.parametrize(
     "make, kind", [(movie, "Movie"), (musicvideo, "MusicVideo")]
 )

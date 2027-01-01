@@ -11,6 +11,7 @@ details call each to confirm, so the kinds the scanner derives are patched
 in batches and then read back in one listing per library.
 """
 
+import hashlib
 import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
@@ -34,7 +35,7 @@ from .kinds import (
 from .readback import OWN_FOLDER
 from .records import Record
 from . import downloaded
-from .store import Mapping, hash_matches, payload_hash
+from .store import Mapping, encode, hash_matches, payload_hash
 
 if TYPE_CHECKING:
     from .native import Native
@@ -101,6 +102,12 @@ def assets_dropped(previous: dict[str, Any], applied: dict[str, Any]) -> bool:
 # the resume point included, is written without an announcement a home
 # widget hears.
 ANNOUNCED = frozenset(("playcount", "lastplayed"))
+
+# The fields a row is never acknowledged without (Applier.confirm). An
+# acknowledged play state the row does not hold reads as the viewer's own
+# edit on the next pass (local_edits) and is sent to the server; the ids say
+# whose row it is.
+ESSENTIAL = frozenset(("playcount", "lastplayed", "resume", "uniqueid"))
 
 
 class Patch:
@@ -187,13 +194,7 @@ class Applier:
 
     def fail(self, record: Record, error: Exception, errors: list[Exception]) -> None:
         """Record a failure for the batch and keep the error for the pass."""
-        self._failures.append(
-            (
-                record.item_id,
-                record.generation,
-                type(error).__name__ + ": " + str(error),
-            )
-        )
+        self._failures.append((record.item_id, record.generation, reason(error)))
         errors.append(error)
         if len(self._failures) >= 200:
             self.commit()
@@ -920,26 +921,75 @@ class Applier:
                 row = self.row_for(record)
                 if row is None:
                     raise RuntimeError("%s row vanished after its patch" % kind)
-                if not matches(row, patch.compare):
-                    fields = [
-                        key
-                        for key, value in patch.compare.items()
-                        if not matches(row, {key: value})
-                    ]
-                    raise RuntimeError(
-                        "%s detail readback differs: %s" % (kind, ", ".join(fields))
-                    )
-                self.ack(
-                    record.item_id,
-                    record.generation,
-                    patch.kodi_id,
-                    patch.applied,
-                    kind,
-                )
+                self.confirm(patch, row)
             except InterruptedError:
                 raise
             except Exception as error:
                 self.fail(record, error, errors)
+
+    def confirm(self, patch: Patch, row: dict[str, Any]) -> None:
+        """Acknowledge a patch against the row read back after it.
+
+        A field Kodi took and did not keep fails the row, and the pass with
+        it. When the retry reads the same value back for the same payload, the
+        row is acknowledged with what was sent and what came back on record: a
+        value Kodi cannot hold would otherwise fail every pass for ever, and a
+        pass that never completes compares the whole library on each. A later
+        compare, a repair's, sends the field again and settles at once if
+        neither changed.
+        """
+        record = patch.record
+        applied = patch.applied
+        fields = [
+            key
+            for key, value in patch.compare.items()
+            if not matches(row, {key: value})
+        ]
+        if fields:
+            held = {
+                key: "%s for %s" % (told(row.get(key), sent), told(sent, sent))
+                for key, sent in patch.compare.items()
+                if key in fields
+            }
+            error = RuntimeError(
+                "%s detail readback differs: %s"
+                % (record.kind, ", ".join("%s is %s" % pair for pair in held.items()))
+            )
+            if not ESSENTIAL.isdisjoint(fields) or not self._refused(
+                record, held, error
+            ):
+                raise error
+            mapping = self.mapping(record.item_id)
+            before = mapping.applied.get("owned", {}) if mapping else {}
+            applied = dict(
+                applied,
+                refused=held,
+                owned=still_owned(applied.get("owned", {}), before, patch.compare, row),
+            )
+        self.ack(record.item_id, record.generation, patch.kodi_id, applied, record.kind)
+
+    def _refused(
+        self, record: Record, held: dict[str, str], error: RuntimeError
+    ) -> bool:
+        """Whether Kodi has read these fields of the item back like this
+        before, for the same values: on record since an earlier compare, or in
+        the failure its last pass stored for this very payload (a new payload
+        clears it). A value that moved between the two was written by something
+        else, and is no refusal."""
+        mapping = self.mapping(record.item_id)
+        settled = mapping.applied.get("refused") if mapping else None
+        if isinstance(settled, dict) and held.items() <= settled.items():
+            return True
+        state = self.store.state(record.item_id)
+        if state is None or state.error != reason(error):
+            return False
+        LOG.warning(
+            "Kodi does not keep the %s sent for %s %s; the row is left as it is",
+            " and ".join(held),
+            record.kind.lower(),
+            record.item_id,
+        )
+        return True
 
     def flush(self, queue: list[Patch], errors: list[Exception]) -> None:
         if not queue:
@@ -1022,23 +1072,7 @@ class Applier:
                     record.kind, row, record.library, record.item_id, record.parent_id
                 ):
                     raise RuntimeError("%s ownership changed" % record.kind)
-                if not matches(row, patch.compare):
-                    fields = [
-                        key
-                        for key, value in patch.compare.items()
-                        if not matches(row, {key: value})
-                    ]
-                    raise RuntimeError(
-                        "%s detail readback differs: %s"
-                        % (record.kind, ", ".join(fields))
-                    )
-                self.ack(
-                    record.item_id,
-                    record.generation,
-                    patch.kodi_id,
-                    patch.applied,
-                    record.kind,
-                )
+                self.confirm(patch, row)
                 cache_key: Any = record.item_id
                 if record.kind == "Season":
                     cache_key = int(record.item.get("IndexNumber") or 0)
@@ -1051,6 +1085,23 @@ class Applier:
                 raise
             except Exception as error:
                 self.fail(record, error, errors)
+
+
+def told(actual: Any, wanted: Any) -> str:
+    """What Kodi reads back for a field, of an art or a ratings dict the
+    names that were sent: short enough for a log line, and the same text for
+    the same value alone."""
+    if isinstance(wanted, dict) and isinstance(actual, dict):
+        actual = {name: actual.get(name) for name in wanted}
+    text = encode(actual)
+    if len(text) <= 60:
+        return text
+    return "%s... (%s)" % (text[:40], hashlib.sha256(text.encode()).hexdigest()[:8])
+
+
+def reason(error: Exception) -> str:
+    """A failure as the catalogue keeps it beside the item."""
+    return type(error).__name__ + ": " + str(error)
 
 
 def moved_parts(before: Optional[dict[str, str]], now: dict[str, str]) -> str:
@@ -1193,6 +1244,29 @@ def merge(
         compare.pop("uniqueid", None)
         desired.pop("uniqueid", None)
     return compare
+
+
+def still_owned(
+    owned: dict[str, list[str]],
+    before: dict[str, list[str]],
+    wanted: dict[str, Any],
+    row: dict[str, Any],
+) -> dict[str, list[str]]:
+    """``owned`` with what was Kofin's before, was to come off and is on the
+    row yet: the next ``merge`` would take it for the viewer's and keep it."""
+    result = dict(owned)
+    for field in ("tag", "art", "ratings"):
+        if field not in wanted:
+            continue
+        sent, shown, ours = wanted[field], row.get(field) or {}, before.get(field, [])
+        if field == "tag":
+            extra = {tag_key(tag) for tag in shown} - {tag_key(tag) for tag in sent}
+            left = {tag for tag in ours if tag_key(tag) in extra}
+        else:
+            left = {key for key in ours if sent.get(key, "") is None and shown.get(key)}
+        if left:
+            result[field] = sorted(left.union(result.get(field, [])))
+    return result
 
 
 def matches(row: dict[str, Any], desired: dict[str, Any]) -> bool:

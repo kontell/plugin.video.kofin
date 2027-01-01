@@ -296,6 +296,18 @@ What remains is kofin's own:
   rows" line is the only count of what a pass wrote. Acknowledgements commit by the batch
   (`patch.Applier.commit`): one-row commits were 3,685 database opens for a pass that sent
   nothing.
+- **A field Kodi takes and does not keep fails a row once, not for ever**
+  (`patch.Applier.confirm`). Empty dates, an episode's art, an unplayed song's date and a year
+  of eight digits each failed every pass until its own rule was written, and a pass that never
+  completes compares the whole library on every retry. When the retry reads the same value back
+  for the same payload, the row is acknowledged with what was sent and what came back on record
+  (`refused`) and one warning; each later compare sends the field again and settles at once if
+  both are the same once more, and another value gets a retry of its own. A tag, an art or a
+  rating that was to come off and did not stays Kofin's in the acknowledgement (`still_owned`):
+  a later compare would take it for the viewer's and keep it. A value that moved was written by something else, and is no refusal. The warning means a
+  serializer rule is missing. Play state and the ids are never settled without (`ESSENTIAL`):
+  an acknowledged play state the row does not hold reads as the viewer's own edit on the next
+  pass and goes to the server.
 - **Nothing in the API backend is forgotten on the strength of an accepted call.** `removal.py`
   is driven by the kind table (`kinds.KINDS[...].removal`): a mapped movie, show, episode
   or music video is removed by `Get*Details` on the stored id and confirmed by reading that
