@@ -1383,7 +1383,7 @@ def test_a_page_client_of_another_account_fails_the_enumeration(monkeypatch):
 
     with pytest.raises(ValueError, match="account changed during Movie"):
         fetch_kind(first, LIB, "Movie", api_factory=other_account)
-    assert log == [0, 10]  # both by the first client, none as the other account
+    assert log == [0]  # no page was asked as the other account
     assert workers and all(w.closed == 1 for w in workers)
 
 
@@ -1401,10 +1401,32 @@ def test_a_server_that_caps_its_pages_is_asked_for_no_more(monkeypatch):
     assert sorted(log) == list(range(0, 40, 7))
 
 
-def test_two_pages_need_no_second_client(monkeypatch):
-    first, workers, factory, log = paged(monkeypatch, 20)
-    assert len(fetch_kind(first, LIB, "Movie", api_factory=factory)) == 20
-    assert not workers and log == [0, 10]
+def test_a_listing_of_one_page_needs_no_second_client(monkeypatch):
+    first, workers, factory, log = paged(monkeypatch, 10)
+    assert len(fetch_kind(first, LIB, "Movie", api_factory=factory)) == 10
+    assert not workers and log == [0]
+
+
+def test_a_page_is_on_its_way_while_the_items_of_the_last_are_taken(monkeypatch):
+    """One at a time as well: a slow device unpacks a page while the server
+    makes the next."""
+    from kofin.sync.backends.api.pace import Bounds, Pace
+
+    first, workers, factory, log = paged(monkeypatch, 40)
+    seen = []
+
+    def taken(fetched, total):
+        end = time.monotonic() + 5
+        while len(log) < min(4, fetched // 10 + 1) and time.monotonic() < end:
+            time.sleep(0.001)
+        seen.append(len(log))
+
+    pacing = Pace(Bounds(10, 10, 10), widest=1)
+    rows = fetch_kind(
+        first, LIB, "Movie", on_page=taken, api_factory=factory, pace=pacing
+    )
+    assert len(rows) == 40 and seen == [2, 3, 4, 4]
+    assert len(workers) == 1 and workers[0].widest == 1
 
 
 def _whitelist(monkeypatch, *libraries):

@@ -14,7 +14,7 @@ import queue
 import threading
 import re
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -30,7 +30,7 @@ from . import announce, capabilities, metadata, paths, progress
 from . import playlists as api_playlists
 from . import status as apistatus
 from .native import Native
-from .pace import IDS, MUSIC, VIDEO, WIDEST, Answer, Ask, Bounds, Pace, Page, walk
+from .pace import IDS, MUSIC, VIDEO, WIDEST, Answer, Bounds, Pace, Page, walk
 from .store import REBUILDING, Store, namespace, stop_waking, wake_on_write
 
 if TYPE_CHECKING:
@@ -169,8 +169,10 @@ def _account(client: "Api") -> tuple[Any, Any]:
 
 
 class Pagers:
-    """Asks for the rounds of a listing (pace.walk): a round of one page on
-    the caller's client, a wider one on workers with a client each.
+    """Asks for the pages of a listing (pace.walk): the first on the caller's
+    client, when its answer is waited for, and the others on workers with a
+    client each. Without a ``factory`` for those, all of them are the
+    caller's.
 
     Every page client answers for the account ``api`` does. The factory
     reads the stored credentials when it is called, so a sign-in changed
@@ -191,10 +193,12 @@ class Pagers:
         self._local = threading.local()
         self._clients: list[Api] = []
         self._pool: Optional[ThreadPoolExecutor] = None
+        self._mine: list[Page] = []
         self._flying: list[Future[Answer]] = []
+        self._begun = False
 
-    def __enter__(self) -> Ask:
-        return self._round
+    def __enter__(self) -> "Pagers":
+        return self
 
     def __exit__(self, *_: object) -> None:
         for future in self._flying:
@@ -207,16 +211,24 @@ class Pagers:
             except Exception as error:
                 LOG.debug("page client not closed: %s", error)
 
-    def _round(self, pages: Sequence[Page]) -> Callable[[], list[Answer]]:
-        if len(pages) == 1 or self._factory is None:
-            return lambda: [self._answer(lambda: self._api, page) for page in pages]
+    def ask(self, page: Page) -> None:
+        if self._factory is None or not self._begun:
+            self._begun = True
+            self._mine.append(page)
+            return
         if self._pool is None:
             self._pool = ThreadPoolExecutor(
                 max_workers=WIDEST, thread_name_prefix="kofin-page"
             )
-        flying = [self._pool.submit(self._answer, self._client, p) for p in pages]
-        self._flying = flying
-        return lambda: [future.result() for future in flying]
+        self._flying.append(self._pool.submit(self._answer, self._client, page))
+
+    def answer(self) -> Answer:
+        if self._mine:
+            return self._answer(lambda: self._api, self._mine.pop(0))
+        done = wait(self._flying, return_when=FIRST_COMPLETED).done
+        first = next(future for future in self._flying if future in done)
+        self._flying.remove(first)
+        return first.result()
 
     def _client(self) -> "Api":
         client: Optional[Api] = getattr(self._local, "client", None)
@@ -296,8 +308,8 @@ def fetch_kind(
         return len(rows), count, rows
 
     total: Optional[int] = None
-    with Pagers(ask, api, kind, api_factory) as rounds:
-        for answer in walk(rounds, pace, pause):
+    with Pagers(ask, api, kind, api_factory) as pages:
+        for answer in walk(pages, pace, pause):
             if total is None:
                 total = answer.total or 0
             elif answer.total != total:
@@ -1388,9 +1400,9 @@ class Library(threading.Thread):
                 raise ValueError("incomplete item fetch")
             return len(rows), None, rows
 
-        with Pagers(ask, self.api, "item") as rounds:
+        with Pagers(ask, self.api, "item") as pages:
             for answer in walk(
-                rounds, Pace(IDS, 1), self._stop_event.wait, total=len(wanted)
+                pages, Pace(IDS, 1), self._stop_event.wait, total=len(wanted)
             ):
                 result.extend(
                     metadata.compact(i)

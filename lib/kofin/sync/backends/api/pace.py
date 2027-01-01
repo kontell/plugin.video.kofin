@@ -11,7 +11,7 @@ Pure: no Kodi imports, and no clock or thread of its own.
 
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, NamedTuple, Optional
+from typing import Any, NamedTuple, Optional, Protocol
 
 from kofin.core.http import DEFAULT_TIMEOUT, HttpError, TimedOut
 from kofin.core.log import Logger
@@ -28,8 +28,7 @@ WIDEST = 3
 # How much faster a listing has to get for one more page in flight to stay:
 # pages that compete for the server cost it more for the same items.
 PAYS = 1.1
-# Rounds at a width before it is judged, by the better of them: the first at
-# a new width has connections to open.
+# Answers, for each page in flight, before their number is judged.
 ROUNDS = 2
 # Seconds to rest after a page went unanswered: as long as it was given.
 REST = DEFAULT_TIMEOUT[1]
@@ -83,8 +82,14 @@ class Answer(NamedTuple):
         return max(self.ended - self.began, 0.001)
 
 
-# Starts a round of pages; what it returns waits for their answers.
-Ask = Callable[[Sequence[Page]], Callable[[], list[Answer]]]
+class Pages(Protocol):
+    """Where a listing's pages come from."""
+
+    def ask(self, page: Page) -> None:
+        """Ask for a page, beside those still in flight."""
+
+    def answer(self) -> Answer:
+        """Wait for one of the pages in flight, whichever is first."""
 
 
 def overran(error: Optional[Exception]) -> bool:
@@ -106,11 +111,13 @@ class Pace:
         self.widest = widest
         self.size = bounds.first
         self.width = 1
-        # Items a second of the rounds at this width, and the best of the
-        # width below while this one is on trial.
-        self._rates: list[float] = []
+        # The answers to pages asked for at this width, which began no sooner
+        # than ``_since``, and the items a second of the width below while
+        # this one is on trial.
+        self._taken: list[Answer] = []
+        self._since = 0.0
         self._below: Optional[float] = None
-        # A wider round that did not pay is not tried again.
+        # A wider one that did not pay is not tried again.
         self._settled = False
         self._setbacks = 0
         self._pages = 0
@@ -121,7 +128,7 @@ class Pace:
         last one's rates are no measure of it."""
         if self._below is not None:
             self.width -= 1
-        self._rates, self._below = [], None
+        self._taken, self._since, self._below = [], 0.0, None
         self._setbacks = self._pages = 0
         self._most = 1
 
@@ -130,51 +137,66 @@ class Pace:
         self.bounds = Bounds(items, min(items, self.bounds.least), items)
         self.size = items
 
-    def answered(self, answers: Sequence[Answer]) -> None:
-        """A round came back whole."""
+    def asked(self, flying: int) -> None:
+        """``flying`` pages are in flight."""
+        self._most = max(self._most, flying)
+
+    def answered(self, answer: Answer) -> None:
+        """A page came back."""
         self._setbacks = 0
-        self._pages += len(answers)
-        self._most = max(self._most, len(answers))
-        slowest = max(answers, key=lambda answer: answer.took)
-        # A listing's short last page says that the server is slow, and
-        # never that it is quick.
-        full = all(answer.items == self.size for answer in answers)
-        before = self.size
-        if full or slowest.took > TARGET:
-            fit = int(slowest.items * TARGET / slowest.took)
-            fit = max(before // 2, min(before * 2, fit))
-            self.size = max(self.bounds.least, min(self.bounds.most, fit))
-        if self.width > 1 and slowest.took > SLOW * TARGET:
-            self._narrow(for_good=self._below is not None)
+        self._pages += 1
+        self._fit(answer)
+        if answer.began < self._since:
+            return  # asked for beside another number of pages
+        if self.width > 1 and answer.took > SLOW * TARGET:
+            self._turn(self.width - 1, answer, settled=self._below is not None)
             return
-        if not full or len(answers) < self.width:
+        page = answer.page
+        if answer.total is not None and page.start + page.limit >= answer.total:
+            return  # the last one is short, and lists slowly for that alone
+        self._taken.append(answer)
+        if len(self._taken) < ROUNDS * self.width:
             return
-        seconds = max(a.ended for a in answers) - min(a.began for a in answers)
-        self._rates.append(sum(a.items for a in answers) / max(seconds, 0.001))
-        if len(self._rates) < ROUNDS:
-            return
-        rate = max(self._rates[-ROUNDS:])
+        # Every page in flight lists its items in the time it takes.
+        taken = self._taken[-ROUNDS * self.width :]
+        rate = self.width * sum(a.items for a in taken) / sum(a.took for a in taken)
         if self._below is not None and rate < PAYS * self._below:
-            self._narrow(for_good=True)
+            self._turn(self.width - 1, answer, settled=True)
             return
         self._below = None
         # Wider only once the size has found its place: a page that is still
         # growing lists faster for that alone.
-        found = self.size < 1.5 * before or self.size == self.bounds.most
+        found = self.size < 1.5 * page.limit or self.size == self.bounds.most
         if found and not self._settled and self.width < self.widest:
-            self._rates, self._below = [], rate
-            self.width += 1
+            self._turn(self.width + 1, answer)
+            self._below = rate
 
-    def _narrow(self, for_good: bool) -> None:
-        self.width -= 1
-        self._rates, self._below = [], None
-        self._settled = self._settled or for_good
+    def _fit(self, answer: Answer) -> None:
+        """The size that would have taken ``TARGET``, a doubling or a halving
+        away at most."""
+        limit = answer.page.limit
+        if limit >= self.size:
+            low, high = limit // 2, limit * 2
+        elif answer.took > TARGET:
+            # Shorter than pages are now, a listing's last one say, it tells
+            # that the server is slow, and never that it is quick.
+            low, high = self.size // 2, self.size
+        else:
+            return
+        fit = max(low, min(high, int(answer.items * TARGET / answer.took)))
+        self.size = max(self.bounds.least, min(self.bounds.most, fit))
+
+    def _turn(self, width: int, answer: Answer, settled: bool = False) -> None:
+        """Another number of pages in flight from ``answer`` on."""
+        self.width = width
+        self._taken, self._since, self._below = [], answer.ended, None
+        self._settled = self._settled or settled
 
     def setback(self, failed: Sequence[Answer]) -> float:
-        """Pages of a round went unanswered or were put off: one page at a
-        time from here, and a smaller one where the server could not finish
-        it. Returns the seconds to rest first, and raises the failure that
-        is one too many in a row."""
+        """Pages went unanswered or were put off: one page at a time from
+        here, and a smaller one where the server could not finish it. Returns
+        the seconds to rest first, and raises the failure that is one too
+        many in a row."""
         self._setbacks += 1
         rest = 0.0
         for answer in failed:
@@ -191,7 +213,7 @@ class Pace:
                 asked = BUSY_REST * 2 ** (self._setbacks - 1)
             rest = max(rest, min(asked, BUSY_MOST))
         self.width = 1
-        self._rates, self._below, self._settled = [], None, True
+        self._taken, self._below, self._settled = [], None, True
         return rest
 
     def cut(self, page: Page) -> list[Page]:
@@ -210,7 +232,7 @@ class Pace:
 
 
 def walk(
-    ask: Ask,
+    pages: Pages,
     pace: Pace,
     pause: Callable[[float], bool],
     total: Optional[int] = None,
@@ -222,26 +244,26 @@ def walk(
     page and the listing hold is the most the server hands out at once.
     ``pause(seconds)`` waits, and answers True when the listing is to stop.
 
-    The next round is asked for before the last one is handed over, so that
-    the server works while its items are taken.
+    A page is asked for as soon as any other has answered, before that one
+    is handed over, so that the server works while its items are taken.
     """
     # Pages to ask for again, all of them ahead of ``cursor``.
     again: deque[Page] = deque()
+    # Pages that answered before one ahead of them in the listing.
     ready: dict[int, Answer] = {}
-    cursor = handed = 0
+    cursor = handed = flying = 0
 
-    def plan() -> list[Page]:
+    def following() -> Optional[Page]:
         nonlocal cursor
         if total is None:
-            return [Page(0, pace.size)]
-        pages: list[Page] = []
-        while len(pages) < pace.width and (again or cursor < total):
-            if again:
-                pages.append(again.popleft())
-                continue
-            pages.append(Page(cursor, min(pace.size, total - cursor)))
-            cursor += pages[-1].limit
-        return pages
+            return None if flying else Page(0, pace.size)
+        if again:
+            return again.popleft()
+        if cursor >= total:
+            return None
+        page = Page(cursor, min(pace.size, total - cursor))
+        cursor += page.limit
+        return page
 
     def take() -> Iterator[Answer]:
         nonlocal handed
@@ -251,43 +273,54 @@ def walk(
             yield answer
 
     pace.begin()
-    pages = plan()
-    while pages:
-        waiting = ask(pages)
+    while True:
+        while flying < pace.width:
+            page = following()
+            if page is None:
+                break
+            pages.ask(page)
+            flying += 1
+            pace.asked(flying)
         yield from take()
-        answers = waiting()
-        failed = [answer for answer in answers if answer.error is not None]
-        for answer in failed:
-            if answer.error and not (overran(answer.error) or busy(answer.error)):
-                raise answer.error
+        if not flying:
+            return
+        answer = pages.answer()
+        flying -= 1
+        if answer.error is None:
+            ready[answer.page.start] = answer
+            pace.answered(answer)
+            if total is None:
+                total = answer.total or 0
+                cursor = answer.page.limit
+                if 0 < answer.items < min(cursor, total):
+                    pace.cap(answer.items)
+                    cursor = answer.items
+                    ready[0] = answer._replace(page=Page(0, answer.items))
+            continue
+        # The server is at work on the others too: nothing more is asked of it
+        # before they have answered.
+        answers = [answer, *(pages.answer() for _ in range(flying))]
+        flying = 0
+        failed = []
         for answer in answers:
             if answer.error is None:
                 ready[answer.page.start] = answer
-        if failed:
-            rest = pace.setback(failed)
-            if total is not None:
-                for answer in reversed(failed):
-                    again.extendleft(reversed(pace.cut(answer.page)))
-            LOG.debug(
-                "the server could not keep up (%s): %d page(s) asked for again in "
-                "%.0f s, %d items at a time",
-                failed[0].error,
-                len(failed),
-                rest,
-                pace.size,
-            )
-            yield from take()
-            if pause(rest):
-                raise InterruptedError("listing stopped")
-        else:
-            pace.answered(answers)
-            if total is None:
-                first = answers[0]
-                total = first.total or 0
-                cursor = first.page.limit
-                if 0 < first.items < min(cursor, total):
-                    pace.cap(first.items)
-                    cursor = first.items
-                    ready[0] = first._replace(page=Page(0, cursor))
-        pages = plan()
-    yield from take()
+            elif overran(answer.error) or busy(answer.error):
+                failed.append(answer)
+            else:
+                raise answer.error
+        rest = pace.setback(failed)
+        if total is not None:
+            for answer in reversed(failed):
+                again.extendleft(reversed(pace.cut(answer.page)))
+        LOG.debug(
+            "the server could not keep up (%s): %d page(s) asked for again in "
+            "%.0f s, %d items at a time",
+            failed[0].error,
+            len(failed),
+            rest,
+            pace.size,
+        )
+        yield from take()
+        if pause(rest):
+            raise InterruptedError("listing stopped")
