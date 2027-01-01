@@ -112,7 +112,8 @@
 - Syncing works with slow Jellyfin servers, and asks less of a busy one.
 - A library update that is interrupted carries on where it stopped.
 - The Trailer button works for synced movies and shows, and appears in the Kofin add-on.
-- Music videos with several versions ask which one to play.</news>
+- Music videos with several versions ask which one to play.
+- Skins and custom nodes can limit a listing to an age rating.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>
