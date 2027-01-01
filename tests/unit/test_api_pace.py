@@ -2,6 +2,7 @@
 against modelled servers on a clock of their own."""
 
 import json
+import random
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from kofin.core.http import HttpError, TimedOut, Unauthorized
+from kofin.core.http import HttpError, ServerUnreachable, TimedOut, Unauthorized
 from kofin.sync.backends.api import pace
 from kofin.sync.backends.api.pace import IDS, MUSIC, VIDEO, Answer, Pace, Page, walk
 
@@ -18,66 +19,70 @@ PATIENCE = 30.0
 
 class Modelled:
     """A Jellyfin that takes ``fixed`` seconds for a page and ``each`` for an
-    item of it. ``sharing(n)`` is how much n pages at once slow one another,
-    and ``weather(now)`` how much slower the server is for a while. A page
-    nobody waits for any more runs to its end all the same."""
+    item of it, ``uneven`` of that more or less from page to page.
+    ``sharing(n)`` is how much n pages at once slow one another, and
+    ``weather(now)`` how much slower the server is for a while. A page nobody
+    waits for any more runs to its end all the same."""
 
-    def __init__(self, total, fixed, each, sharing, weather=lambda now: 1.0):
+    def __init__(
+        self, total, fixed, each, sharing, weather=lambda now: 1.0, uneven=0.0
+    ):
         self.total, self.fixed, self.each = total, fixed, each
         self.sharing, self.weather = sharing, weather
+        self.uneven, self.chance = uneven, random.Random(total)
         self.now = 0.0
-        self.running = {}  # number -> [seconds of work left, whether waited for]
+        self.running = {}  # page -> seconds of work left
+        self.waited_for = {}  # page -> when it was asked for
+        self.answers = []
         self.asked = []
         self.longest = self.wasted = 0.0
         self.most_abandoned = self.widest = 0
 
     def _run(self, until):
-        """Work until the first page waited for is done, or ``until``."""
-        while self.running:
+        """Work until a page is done or given up on, or ``until``."""
+        stop = min([until, *(at + PATIENCE for at in self.waited_for.values())])
+        done, first = float("inf"), None
+        if self.running:
             slow = self.sharing(len(self.running)) * self.weather(self.now)
-            number, (left, _) = min(self.running.items(), key=lambda kv: kv[1][0])
-            stop = min(self.now + left * slow, until)
-            for job in self.running.values():
-                job[0] -= (stop - self.now) / slow
-                if not job[1]:
-                    self.wasted += (stop - self.now) / slow
-            finished, self.now = self.now + left * slow <= until, stop
-            if not finished:
-                return None
-            if self.running.pop(number)[1]:
-                return number
-        self.now = until
-        return None
+            first = min(self.running, key=self.running.get)
+            done = self.now + self.running[first] * slow
+            for page in self.running:
+                work = (min(done, stop) - self.now) / slow
+                self.running[page] -= work
+                if page not in self.waited_for:
+                    self.wasted += work
+        self.now = min(done, stop)
+        if done <= stop:
+            del self.running[first]
+            self._end(first)
+        for page, at in list(self.waited_for.items()):
+            if self.now >= at + PATIENCE:
+                self._end(page, TimedOut("slow"))
+        abandoned = sum(page not in self.waited_for for page in self.running)
+        self.most_abandoned = max(self.most_abandoned, abandoned)
 
-    def ask(self, pages):
-        def answers():
-            began, waiting, got = self.now, {}, {}
-            for page in pages:
-                self.asked.append(page)
-                number = len(self.asked)
-                work = self.fixed + self.each * page.limit
-                self.running[number] = [work, True]
-                waiting[number] = page
-            self.widest = max(self.widest, len(pages))
-            while waiting:
-                number = self._run(began + PATIENCE)
-                if number is None:
-                    for number, page in waiting.items():
-                        self.running[number][1] = False
-                        got[page] = Answer(
-                            page, None, 0, None, TimedOut("slow"), began, self.now
-                        )
-                    waiting = {}
-                    abandoned = sum(not job[1] for job in self.running.values())
-                    self.most_abandoned = max(self.most_abandoned, abandoned)
-                    continue
-                page = waiting.pop(number)
-                items = max(0, min(page.limit, self.total - page.start))
-                self.longest = max(self.longest, self.now - began)
-                got[page] = Answer(page, None, items, self.total, None, began, self.now)
-            return [got[page] for page in pages]
+    def _end(self, page, error=None):
+        began = self.waited_for.pop(page, None)
+        if began is None:
+            return
+        items = 0 if error else max(0, min(page.limit, self.total - page.start))
+        if not error:
+            self.longest = max(self.longest, self.now - began)
+        total = None if error else self.total
+        self.answers.append(Answer(page, None, items, total, error, began, self.now))
 
-        return answers
+    def ask(self, page):
+        assert page not in self.running
+        self.asked.append(page)
+        uneven = self.chance.uniform(1 - self.uneven, 1 + self.uneven)
+        self.running[page] = (self.fixed + self.each * page.limit) * uneven
+        self.waited_for[page] = self.now
+        self.widest = max(self.widest, len(self.waited_for))
+
+    def answer(self):
+        while not self.answers:
+            self._run(float("inf"))
+        return self.answers.pop(0)
 
     def rest(self, seconds):
         until = self.now + seconds
@@ -89,7 +94,7 @@ class Modelled:
         """List everything; the pages must be whole and in order."""
         pacing = pacing or Pace(bounds)
         at = 0
-        for answer in walk(self.ask, pacing, self.rest):
+        for answer in walk(self, pacing, self.rest):
             assert answer.page.start == at
             at += answer.items
         assert at == self.total
@@ -115,12 +120,23 @@ def one_at_a_time(n):
         (MUSIC, 22381, 0.22, 0.00185, 31),
     ],
 )
-def test_a_quick_server_is_listed_as_fast_as_ever(bounds, total, fixed, each, before):
-    server = Modelled(total, fixed, each, many_cores)
+@pytest.mark.parametrize("uneven", [0.0, 0.25])
+def test_a_quick_server_is_listed_as_fast_as_ever(
+    bounds, total, fixed, each, before, uneven
+):
+    server = Modelled(total, fixed, each, many_cores, uneven=uneven)
     server.list(bounds)
-    assert server.now < before * 1.1
-    assert server.longest < pace.TARGET * 1.2
+    assert server.now < before * 1.05
+    assert server.longest < pace.TARGET * 1.5
     assert server.widest == pace.WIDEST
+
+
+def test_pages_that_only_share_what_there_is_are_asked_for_one_at_a_time():
+    """A server as quick, with one core to spare."""
+    server = Modelled(1834, 0.07, 0.026, lambda n: n)
+    pacing = server.list()
+    assert pacing.width == 1
+    assert sum(1 for page in server.asked if page) < 25
 
 
 def test_a_slow_server_is_listed_in_small_pages_one_at_a_time():
@@ -160,31 +176,28 @@ class Scripted:
 
     def __init__(self, total, fail=lambda page, nth: None, most=10**6, took=5.0):
         self.total, self.fail, self.most, self.took = total, fail, most, took
-        self.asked, self.rests, self.events = [], [], []
+        self.asked, self.rests, self.events, self.flying = [], [], [], []
+        self.now = 0.0
 
-    def ask(self, pages):
-        self.events.append("asked %s" % [tuple(p) for p in pages])
-        self.asked.extend(pages)
+    def ask(self, page):
+        self.events.append("asked %d" % page.start)
+        self.asked.append(page)
+        self.flying.append((page, len(self.asked), self.now))
 
-        def answers():
-            got = []
-            for page in pages:
-                error = self.fail(page, len(self.asked))
-                items = max(0, min(page.limit, self.most, self.total - page.start))
-                got.append(
-                    Answer(
-                        page,
-                        None,
-                        0 if error else items,
-                        None if error else self.total,
-                        error,
-                        0.0,
-                        self.took,
-                    )
-                )
-            return got
-
-        return answers
+    def answer(self):
+        page, nth, began = self.flying.pop(0)
+        self.now = max(self.now, began + self.took)
+        error = self.fail(page, nth)
+        items = max(0, min(page.limit, self.most, self.total - page.start))
+        return Answer(
+            page,
+            None,
+            0 if error else items,
+            None if error else self.total,
+            error,
+            began,
+            self.now,
+        )
 
     def rest(self, seconds):
         self.rests.append(seconds)
@@ -192,7 +205,7 @@ class Scripted:
 
     def list(self, pacing, total=None):
         handed = []
-        for answer in walk(self.ask, pacing, self.rest, total):
+        for answer in walk(self, pacing, self.rest, total):
             self.events.append("took %d" % answer.page.start)
             handed.append((answer.page.start, answer.items))
         return handed
@@ -296,10 +309,26 @@ def test_any_other_failure_ends_the_listing_at_once():
     assert not server.rests and len(server.asked) == 2
 
 
+def test_what_answered_beside_the_page_that_ended_a_listing_is_handed_over():
+    """The listing goes on from there; a page after the gap is no use to it."""
+    server = Scripted(
+        200,
+        lambda page, nth: ServerUnreachable("no route") if page.start == 75 else None,
+    )
+    pacing = Pace(VIDEO._replace(most=25))
+    pacing.width = 3
+    handed = []
+    with pytest.raises(ServerUnreachable):
+        for answer in walk(server, pacing, server.rest):
+            handed.append(answer.page.start)
+    assert handed == [0, 25, 50]
+    assert [page.start for page in server.asked] == [0, 25, 50, 75, 100, 125]
+
+
 def test_a_stop_during_a_rest_asks_for_nothing_more():
     server = Scripted(100, lambda page, nth: TimedOut("no answer"))
     with pytest.raises(InterruptedError):
-        list(walk(server.ask, Pace(VIDEO), lambda seconds: True))
+        list(walk(server, Pace(VIDEO), lambda seconds: True))
     assert len(server.asked) == 1
 
 
@@ -309,28 +338,34 @@ def test_a_server_that_caps_its_pages_sets_their_size():
     assert handed == [(at, min(7, 40 - at)) for at in range(0, 40, 7)]
 
 
-def test_the_next_round_is_asked_for_before_the_last_is_taken():
-    server = Scripted(60, took=5.0)
+def test_the_next_page_is_asked_for_before_the_last_is_taken():
+    server = Scripted(60)
     server.list(Pace(VIDEO))
-    assert server.events[:4] == [
-        "asked [(0, 25)]",
-        "asked [(25, 25)]",
-        "took 0",
-        "asked [(50, 10)]",
-    ]
+    assert server.events[:4] == ["asked 0", "asked 25", "took 0", "asked 50"]
+
+
+def test_a_page_is_asked_for_as_soon_as_another_answers():
+    """Three in flight, and never a wait for the slowest of three."""
+    pacing = Pace(VIDEO._replace(most=25))
+    pacing.width = 3
+    server = Scripted(200)
+    server.list(pacing)
+    first = ["asked 0", "asked 25", "asked 50", "asked 75", "took 0"]
+    assert server.events[:5] == first
+    assert server.events[5:9] == ["asked 100", "took 25", "asked 125", "took 50"]
 
 
 def test_a_listing_gone_on_with_begins_where_it_is_told():
     server = Scripted(100)
     handed = [
         (answer.page.start, answer.items)
-        for answer in walk(server.ask, Pace(VIDEO), server.rest, start=60)
+        for answer in walk(server, Pace(VIDEO), server.rest, start=60)
     ]
     assert handed == [(60, 25), (85, 15)]
     capped = Scripted(100, most=7)
     handed = [
         (answer.page.start, answer.items)
-        for answer in walk(capped.ask, Pace(VIDEO), capped.rest, start=80)
+        for answer in walk(capped, Pace(VIDEO), capped.rest, start=80)
     ]
     assert handed == [(80, 7), (87, 7), (94, 6)]
 
@@ -343,77 +378,114 @@ def test_a_listing_of_known_length_asks_for_no_more_than_it():
     assert nothing.list(Pace(IDS, 1), total=0) == [] and not nothing.asked
 
 
-def _round(pacing, took, items=None, count=None):
-    count = count or pacing.width
-    items = pacing.size if items is None else items
-    pacing.answered(
-        [
-            Answer(Page(0, pacing.size), None, items, 9999, None, 0.0, took)
-            for _ in range(count)
-        ]
-    )
+class Answers:
+    """Answers given to a Pace by hand: one to every page it has in flight,
+    all asked for together and ``took`` seconds on the way."""
+
+    def __init__(self, pacing):
+        self.pacing, self.now = pacing, 0.0
+
+    def __call__(self, took, *pages):
+        pacing = self.pacing
+        pages = pages or [Page(0, pacing.size)] * pacing.width
+        began, self.now = self.now, self.now + took
+        for page in pages:
+            pacing.answered(Answer(page, None, page.limit, 9999, None, began, self.now))
 
 
 def test_a_page_grows_and_shrinks_towards_the_target():
-    pacing = Pace(VIDEO)
-    _round(pacing, 1.0)
+    pacing = Pace(VIDEO, widest=1)
+    answers = Answers(pacing)
+    answers(1.0)
     assert pacing.size == 50  # doubled at most
-    _round(pacing, pace.TARGET)
+    answers(pace.TARGET)
     assert pacing.size == 50
-    _round(pacing, 7.5)
+    answers(7.5)
     assert pacing.size == 33
-    _round(pacing, 29.0)
+    answers(29.0)
     assert pacing.size == 16  # halved at most
     for _ in range(6):
-        _round(pacing, 29.0)
+        answers(29.0)
     assert pacing.size == VIDEO.least
+
+
+def test_pages_in_flight_together_grow_and_shrink_the_next_one_once():
+    pacing = Pace(MUSIC)
+    pacing.width = 3
+    answers = Answers(pacing)
+    answers(0.2)
+    assert pacing.size == 200
+    answers(9.0)
+    assert pacing.size == 111
 
 
 def test_a_short_last_page_never_makes_the_next_listing_ask_for_more():
     pacing = Pace(VIDEO)
-    _round(pacing, 0.2, items=3)
+    answers = Answers(pacing)
+    answers(0.2, Page(9996, 3))
     assert pacing.size == VIDEO.first
-    _round(pacing, 9.0, items=3)
-    assert pacing.size < VIDEO.first
+    answers(9.0, Page(9996, 3))
+    assert pacing.size == VIDEO.first // 2
 
 
-def test_a_wider_round_that_does_not_pay_is_undone_for_good():
-    pacing = Pace(Pace(VIDEO).bounds._replace(first=50, most=50))
-    _round(pacing, 4.0)
-    _round(pacing, 4.0)
+def test_a_wider_one_that_does_not_pay_is_undone_for_good():
+    pacing = Pace(VIDEO._replace(first=50, most=50))
+    answers = Answers(pacing)
+    answers(4.0)
+    answers(4.0)
     assert pacing.width == 2
-    _round(pacing, 7.6)
-    _round(pacing, 7.6)  # 1.05 times the items a second
+    answers(7.6)
+    answers(7.6)  # 1.05 times the items a second
     assert pacing.width == 1
     for _ in range(6):
-        _round(pacing, 4.0)
+        answers(4.0)
     assert pacing.width == 1
+
+
+def test_a_wider_one_is_judged_by_its_own_pages():
+    """Two are in flight when a third is tried: they were asked for beside one
+    another, and a listing's last page is short."""
+    pacing = Pace(VIDEO._replace(first=50, least=50, most=50))
+    answers = Answers(pacing)
+    for took in (4.0, 4.0, 4.0, 4.0):
+        answers(took)
+    assert pacing.width == 3
+    late = Answer(Page(0, 50), None, 50, 9999, None, answers.now - 1, answers.now + 9)
+    for _ in range(2 * pace.ROUNDS * 3):
+        pacing.answered(late)
+    answers(9.0, *[Page(9989, 10)] * 6)
+    assert pacing.width == 3
+    answers(4.0)
+    answers(4.0)
+    assert pacing.width == 3 and pacing._below is None
 
 
 def test_a_trial_left_open_by_one_listing_is_not_judged_by_the_next():
     """Seasons cost the server a third of what movies do."""
     pacing = Pace(VIDEO._replace(first=50, most=50))
-    _round(pacing, 1.0)
-    _round(pacing, 1.0)
+    answers = Answers(pacing)
+    answers(1.0)
+    answers(1.0)
     assert pacing.width == 2
     pacing.begin()
     assert pacing.width == 1
-    _round(pacing, 4.0)
-    _round(pacing, 4.0)
+    answers(4.0)
+    answers(4.0)
     assert pacing.width == 2
 
 
 def test_a_width_that_paid_is_narrowed_when_the_server_slows_and_tried_again():
     pacing = Pace(VIDEO._replace(first=50, most=50), widest=2)
+    answers = Answers(pacing)
     for took in (2.0, 2.0, 2.2, 2.2):
-        _round(pacing, took)
+        answers(took)
     assert pacing.width == 2
-    _round(pacing, 11.0)
+    answers(11.0)
     assert pacing.width == 1
     pacing.size = 50
-    _round(pacing, 2.0)
+    answers(2.0)
     pacing.size = 50
-    _round(pacing, 2.0)
+    answers(2.0)
     assert pacing.width == 2
 
 
