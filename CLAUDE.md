@@ -1025,11 +1025,22 @@ What remains is kofin's own:
   rules and the cap live there, so a server that over-counts, repeats a page or caps a page
   gets one answer everywhere; a loop of its own is a second answer. `library.fetch_kind` is
   the one listing with rules of its own, the enumeration a deletion is proved by.
-- **A library is enumerated three pages at a time** (`library.fetch_kind`, `PAGERS`), each
-  worker on its own client, taken in listing order with three in flight at most. What makes
-  a listing complete is unchanged: every page reports the first page's total, is exactly as
-  long as its place says and repeats no id, or the enumeration fails; a server that caps the
-  first page is read a page at a time. 22,381 songs: 113 s to 45 s on the Pi.
+- **A listing asks for as much as the server answers in time, and there is no setting for it**
+  (`backends/api/pace.py`, `library.fetch_kind`). A page is sized to take about five seconds,
+  and one more is asked for beside it, up to three, only while that lists a tenth more items a
+  second. Jellyfin finishes a page nobody waits for any more (`ItemsController.GetItems` never
+  looks at the request's abort), so a page that times out is never replayed: two hundred movies
+  at a time, three at once and three replays each left twelve pages running on a Raspberry Pi
+  server and listed nothing (#509). The listing rests as long as the page was given, then asks
+  for half, one page at a time; a busy answer (429, 502, 503) is given its `Retry-After`. The
+  read budget stays the transport's 30 s, because a stop waits for the page in flight. The cast
+  is 70 to 87 % of a video page's cost on the server and nothing shorter brings it, so a small
+  page loses nothing; a song's page costs a hundred songs before its first, so those stay
+  larger. What makes a listing complete does not move with any of it: every page reports the
+  first page's total, is exactly as long as its place says and repeats no id, in listing order
+  and for one account, or the enumeration fails. A paced request (`Http.request(paced=True)`)
+  is replayed for a lost connection alone; every other GET keeps its replay after a read
+  timeout, which is how a connection that died without a word is noticed.
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
   Without #4 they are rollback journals, and the switch is the user's to make: the mode lives
   in the file, so a profile the SQL build or the companion ever switched is already WAL. What the

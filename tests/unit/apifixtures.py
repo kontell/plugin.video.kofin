@@ -354,7 +354,7 @@ class Server:
                 return copy.deepcopy(item)
         raise OSError("item no longer available")
 
-    def items(self, params):
+    def items(self, params, paced=False):
         if params.get("Ids"):
             wanted = params["Ids"].split(",")
             within = (

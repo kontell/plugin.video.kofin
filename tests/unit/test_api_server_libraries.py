@@ -179,7 +179,7 @@ def test_many_changed_collections_are_fetched_in_requests_kestrel_accepts(
     lines = []
     named = set()
 
-    def kestrel(params):
+    def kestrel(params, paced=False):
         prepared = requests.Request("GET", "http://jf:8096/Items", params=params)
         line = len("GET %s HTTP/1.1" % prepared.prepare().path_url)
         lines.append(line)

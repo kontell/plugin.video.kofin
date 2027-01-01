@@ -436,8 +436,23 @@ class Api:
         # the list endpoint. It has no Fields parameter (Jellyfin 10.11+).
         return self.get("/Items/%s" % item_id, self._as_user())
 
-    def items(self, params: JsonDict) -> JsonDict:
-        return self.get("/Items", self._as_user(params))
+    def items(self, params: JsonDict, paced: bool = False) -> JsonDict:
+        """``paced`` as for ``Http.request``: the service's listings, which
+        ask again their own way. The plugin's transport takes no such
+        request."""
+        if not paced:
+            return self.get("/Items", self._as_user(params))
+        response = self._http.request(
+            "GET",
+            self._url("/Items"),
+            headers=self._headers(),
+            params=self._as_user(params),
+            timeout=self._timeout,
+            retries=self._retries,
+            paced=True,
+        )
+        body: JsonDict = self._json(response, {})
+        return body
 
     def seasons(self, series_id: str) -> JsonDict:
         return self.get(

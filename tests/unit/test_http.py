@@ -131,6 +131,59 @@ def test_a_transient_status_that_never_clears_is_raised_as_itself(monkeypatch):
     assert len(session.calls) == 4  # one try plus the GET budget of three
 
 
+def test_a_paced_request_left_unanswered_is_not_sent_again(monkeypatch):
+    """Jellyfin finishes a page whether or not anybody waits for it: a second
+    one is for the listing to decide, not the ladder."""
+    transport, session = make_http(monkeypatch, [requests.ReadTimeout("slow")])
+    with pytest.raises(http.TimedOut):
+        transport.request("GET", "http://s/Items", paced=True)
+    assert len(session.calls) == 1
+
+
+def test_a_paced_request_rides_out_a_lost_connection(monkeypatch):
+    transport, session = make_http(
+        monkeypatch,
+        [
+            requests.ConnectionError("reset"),
+            requests.ConnectTimeout("no route"),
+            FakeResponse(200, {"ok": 1}),
+        ],
+    )
+    response = transport.request("GET", "http://s/Items", paced=True)
+    assert response.json() == {"ok": 1} and len(session.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "header, seconds",
+    [
+        ("005", 5.0),
+        ("120", 120.0),
+        (None, None),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+    ],
+)
+@pytest.mark.parametrize("status", http.RETRY_STATUSES)
+def test_a_paced_request_hands_on_what_a_busy_server_asked_for(
+    monkeypatch, status, header, seconds
+):
+    answer = FakeResponse(status)
+    answer.headers = {"Retry-After": header} if header else {}
+    transport, session = make_http(monkeypatch, [answer])
+    with pytest.raises(http.HttpError) as raised:
+        transport.request("GET", "http://s/Items", paced=True)
+    assert (raised.value.status, raised.value.retry_after) == (status, seconds)
+    assert len(session.calls) == 1
+
+
+def test_any_other_request_is_replayed_after_a_read_timeout(monkeypatch):
+    """A connection that died without a word is only noticed by one."""
+    transport, session = make_http(
+        monkeypatch, [requests.ReadTimeout("dead"), FakeResponse(200, {"ok": 1})]
+    )
+    assert transport.request("GET", "http://s/x").json() == {"ok": 1}
+    assert len(session.calls) == 2
+
+
 def test_post_is_never_retried_by_default(monkeypatch):
     """A replayed POST double-applies whenever the response was lost after the
     server acted: a second SyncPlay group, a queue item added twice, a second

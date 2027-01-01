@@ -1620,6 +1620,7 @@ def test_a_song_filed_with_a_whole_date_for_its_year_is_filed_again(
 
 
 def test_music_enumeration_lists_three_kinds_with_light_fields(store, monkeypatch):
+    from kofin.sync.backends.api.pace import MUSIC
     from tests.unit.apifixtures import Server, worker
 
     items = album_bundle(songs=2)
@@ -1630,7 +1631,7 @@ def test_music_enumeration_lists_three_kinds_with_light_fields(store, monkeypatc
     seen = []
     original = server.items
 
-    def spy(params):
+    def spy(params, paced=False):
         seen.append(params)
         return original(params)
 
@@ -1642,7 +1643,7 @@ def test_music_enumeration_lists_three_kinds_with_light_fields(store, monkeypatc
     assert records["tc31"].parent_id == ALBUM
     music_pages = [p for p in seen if p.get("IncludeItemTypes") == "Audio"]
     assert music_pages and "RecursiveItemCount" not in music_pages[0]["Fields"]
-    assert music_pages[0]["Limit"] == 500
+    assert music_pages[0]["Limit"] == MUSIC.first
     # A changed song is placed through its album when the feed says nothing.
     server.libraries[LIB][2]["Name"] = "Fresh"
     store.set_watermark(watermark="x", enumerated=1.0)

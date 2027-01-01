@@ -9,13 +9,12 @@ the shared change-feed contract carry the changes. Native operations already
 published are replayed even if Jellyfin is offline.
 """
 
-import collections
 import functools
 import queue
 import threading
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -31,6 +30,7 @@ from . import announce, capabilities, metadata, paths, progress
 from . import playlists as api_playlists
 from . import status as apistatus
 from .native import Native
+from .pace import IDS, MUSIC, VIDEO, WIDEST, Answer, Ask, Bounds, Pace, Page, walk
 from .store import REBUILDING, Store, namespace, stop_waking, wake_on_write
 
 if TYPE_CHECKING:
@@ -116,15 +116,9 @@ def full_interval() -> Optional[float]:
     return days * DAY if days > 0 else None
 
 
-PAGE = 200
-# A song's DTO is about a tenth of a movie's, so its pages are larger.
-MUSIC_PAGE = 500
-# Pages of one listing in flight at once: a page's wait is the wire, not the
-# server or the client.
-PAGERS = 3
-# Ids named in one /Items request. Each costs 35 characters of the request
-# line, which Kestrel caps at 8 KiB by default and answers 414 past.
-IDS_PER_REQUEST = 50
+# Ids named in one light /Items request; one that asks for every field takes
+# the pace of the server's answers (fetch_items).
+IDS_PER_REQUEST = IDS.most
 # How long after a playback stopped the user data held for its item is
 # applied when the server has sent nothing newer. The server's own entry
 # for the stop arrives within a second or two and replaces the held one.
@@ -165,6 +159,95 @@ def collection_kinds(view: dict[str, Any]) -> tuple[str, ...]:
     return KINDS_BY_COLLECTION.get(collection, ())
 
 
+# One page of a listing from one client: the items it brought, the listing's
+# length where the answer says one, and the items themselves.
+AskPage = Callable[["Api", Page], tuple[int, Optional[int], list[dict[str, Any]]]]
+
+
+def _account(client: "Api") -> tuple[Any, Any]:
+    return getattr(client, "server", None), getattr(client, "user_id", None)
+
+
+class Pagers:
+    """Asks for the rounds of a listing (pace.walk): a round of one page on
+    the caller's client, a wider one on workers with a client each.
+
+    Every page client answers for the account ``api`` does. The factory
+    reads the stored credentials when it is called, so a sign-in changed
+    while the enumeration runs fails it as a whole.
+    """
+
+    def __init__(
+        self,
+        ask: AskPage,
+        api: "Api",
+        what: str,
+        factory: Optional[Callable[[], "Api"]] = None,
+    ) -> None:
+        self._ask = ask
+        self._api = api
+        self._what = what
+        self._factory = factory
+        self._local = threading.local()
+        self._clients: list[Api] = []
+        self._pool: Optional[ThreadPoolExecutor] = None
+        self._flying: list[Future[Answer]] = []
+
+    def __enter__(self) -> Ask:
+        return self._round
+
+    def __exit__(self, *_: object) -> None:
+        for future in self._flying:
+            future.cancel()
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+        for client in self._clients:
+            try:
+                client.close()
+            except Exception as error:
+                LOG.debug("page client not closed: %s", error)
+
+    def _round(self, pages: Sequence[Page]) -> Callable[[], list[Answer]]:
+        if len(pages) == 1 or self._factory is None:
+            return lambda: [self._answer(lambda: self._api, page) for page in pages]
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=WIDEST, thread_name_prefix="kofin-page"
+            )
+        flying = [self._pool.submit(self._answer, self._client, p) for p in pages]
+        self._flying = flying
+        return lambda: [future.result() for future in flying]
+
+    def _client(self) -> "Api":
+        client: Optional[Api] = getattr(self._local, "client", None)
+        if client is None:
+            assert self._factory is not None
+            client = self._factory()
+            self._clients.append(client)
+            if _account(client) != _account(self._api):
+                raise ValueError("account changed during %s enumeration" % self._what)
+            self._local.client = client
+        return client
+
+    def _answer(self, client: Callable[[], "Api"], page: Page) -> Answer:
+        began = time.monotonic()
+        try:
+            items, total, rows = self._ask(client(), page)
+        except Exception as error:
+            return Answer(page, None, 0, None, error, began, time.monotonic())
+        return Answer(page, rows, items, total, None, began, time.monotonic())
+
+
+def _rest(seconds: float) -> bool:
+    """A rest nothing ends early."""
+    time.sleep(seconds)
+    return False
+
+
+def bounds_of(kind: str) -> Bounds:
+    return MUSIC if kind in MUSIC_KINDS else VIDEO
+
+
 def fetch_kind(
     api: "Api",
     library: str,
@@ -173,144 +256,71 @@ def fetch_kind(
     extra: Optional[dict[str, Any]] = None,
     on_page: Optional[Callable[[int, int], None]] = None,
     api_factory: Optional[Callable[[], "Api"]] = None,
+    pace: Optional[Pace] = None,
+    pause: Callable[[float], bool] = _rest,
 ) -> list[dict[str, Any]]:
     """Only a complete, stable, duplicate-free pagination can imply deletion.
 
     ``on_page(fetched, total)`` is told after every page, for the bar.
 
-    With ``api_factory`` the pages after the first are asked for PAGERS at
-    a time, each worker on a client of its own, and taken in listing order.
-    Nothing is relaxed for it: every page reports the first page's total
-    and is exactly as long as its place in the listing says, or the
-    enumeration fails as a whole.
+    How long a page is and how many are asked for at once follow the
+    server's answers (pace.py); side by side takes an ``api_factory``, for a
+    client per worker. Nothing is relaxed for either: the pages are taken in
+    listing order, every one reports the first page's total and is exactly
+    as long as its place in the listing says, or the enumeration fails as a
+    whole. ``pause`` waits out a rest and answers True to stop.
     """
     result: list[dict] = []
     seen = set()
-    limit = MUSIC_PAGE if kind in MUSIC_KINDS else PAGE
+    if pace is None:
+        pace = Pace(bounds_of(kind), WIDEST if api_factory is not None else 1)
 
-    def ask(client: "Api", start: int) -> tuple[int, list[dict[str, Any]]]:
+    def ask(client: "Api", page: Page) -> tuple[int, int, list[dict[str, Any]]]:
         if abort():
             raise InterruptedError("enumeration stopped")
         params = {
             **library_filter(client, library, kind),
             "Fields": MUSIC_FIELDS if kind in MUSIC_KINDS else FIELDS,
-            "StartIndex": start,
-            "Limit": limit,
+            "StartIndex": page.start,
+            "Limit": page.limit,
             "SortBy": "DateCreated,SortName",
             "SortOrder": "Ascending,Ascending",
             "EnableTotalRecordCount": True,
         }
         params.update(extra or {})
-        page = client.items(params)
-        count = page.get("TotalRecordCount")
-        rows = page.get("Items")
+        body = client.items(params, paced=True)
+        count = body.get("TotalRecordCount")
+        rows = body.get("Items")
         if not isinstance(count, int) or count < 0 or not isinstance(rows, list):
             raise ValueError("incomplete %s page" % kind)
-        return count, rows
+        return len(rows), count, rows
 
-    def take(rows: list[dict[str, Any]], total: int) -> None:
-        for item in rows:
-            if (
-                not isinstance(item, dict)
-                or not item.get("Id")
-                or item.get("Type") != kind
-                or not item.get("Name")
-                or item["Id"] in seen
-                or (kind in ("Season", "Episode") and not item.get("SeriesId"))
-            ):
-                raise ValueError("invalid or duplicate %s" % kind)
-            seen.add(item["Id"])
-            result.append(metadata.compact(item))
-        if len(result) > total or (not rows and len(result) < total):
-            raise ValueError("short %s page" % kind)
-        if on_page is not None:
-            on_page(len(result), total)
-
-    total, rows = ask(api, 0)
-    take(rows, total)
-    starts = list(range(limit, total, limit))
-    if api_factory is not None and len(starts) > 1 and len(rows) == limit:
-        _fetch_pages(ask, take, starts, total, limit, kind, api_factory, api)
-    while len(result) < total:
-        count, rows = ask(api, len(result))
-        if count != total:
-            raise ValueError("%s listing changed during enumeration" % kind)
-        take(rows, total)
+    total: Optional[int] = None
+    with Pagers(ask, api, kind, api_factory) as rounds:
+        for answer in walk(rounds, pace, pause):
+            if total is None:
+                total = answer.total or 0
+            elif answer.total != total:
+                raise ValueError("%s listing changed during enumeration" % kind)
+            if answer.items != min(answer.page.limit, total - answer.page.start):
+                raise ValueError("short %s page" % kind)
+            for item in answer.body:
+                if (
+                    not isinstance(item, dict)
+                    or not item.get("Id")
+                    or item.get("Type") != kind
+                    or not item.get("Name")
+                    or item["Id"] in seen
+                    or (kind in ("Season", "Episode") and not item.get("SeriesId"))
+                ):
+                    raise ValueError("invalid or duplicate %s" % kind)
+                seen.add(item["Id"])
+                result.append(metadata.compact(item))
+            if on_page is not None:
+                on_page(len(result), total)
     if kind == "Movie":
         attach_extras(api, result, abort)
     return result
-
-
-def _account(client: "Api") -> tuple[Any, Any]:
-    return getattr(client, "server", None), getattr(client, "user_id", None)
-
-
-def _fetch_pages(
-    ask: Callable[["Api", int], tuple[int, list[dict[str, Any]]]],
-    take: Callable[[list[dict[str, Any]], int], None],
-    starts: Sequence[int],
-    total: int,
-    limit: int,
-    kind: str,
-    api_factory: Callable[[], "Api"],
-    api: "Api",
-) -> None:
-    """The pages at ``starts``, PAGERS in flight, taken in listing order.
-
-    At most PAGERS pages wait to be taken, so a slow first page never lets
-    the rest of a catalogue pile up behind it in memory.
-
-    Every page client answers for the account ``api`` asked the first page
-    as. The factory reads the stored credentials when it is called, so a
-    sign-in changed while the enumeration runs fails it as a whole.
-    """
-    local = threading.local()
-    clients: list[Any] = []
-    account = _account(api)
-
-    def page(start: int) -> tuple[int, list[dict[str, Any]]]:
-        client = getattr(local, "client", None)
-        if client is None:
-            client = api_factory()
-            clients.append(client)
-            if _account(client) != account:
-                raise ValueError("account changed during %s enumeration" % kind)
-            local.client = client
-        return ask(client, start)
-
-    pending = iter(starts)
-    window: collections.deque = collections.deque()
-    pool = ThreadPoolExecutor(
-        max_workers=min(PAGERS, len(starts)), thread_name_prefix="kofin-page"
-    )
-
-    def top_up() -> None:
-        while len(window) < PAGERS:
-            start = next(pending, None)
-            if start is None:
-                return
-            window.append((start, pool.submit(page, start)))
-
-    try:
-        top_up()
-        while window:
-            start, future = window.popleft()
-            count, rows = future.result()
-            if count != total:
-                raise ValueError("%s listing changed during enumeration" % kind)
-            if len(rows) != min(limit, total - start):
-                raise ValueError("short %s page" % kind)
-            top_up()
-            take(rows, total)
-    finally:
-        for _, future in window:
-            future.cancel()
-        pool.shutdown(wait=True)
-        for client in clients:
-            try:
-                client.close()
-            except Exception as error:
-                LOG.debug("page client not closed: %s", error)
 
 
 def attach_extras(
@@ -1045,12 +1055,16 @@ class Library(threading.Thread):
             ],
         )
         started = self._server_now()
+        # What the server's answers taught one kind's listing holds for the
+        # next, songs and albums apart from video.
+        paces = {bounds: Pace(bounds) for bounds in (VIDEO, MUSIC)}
         fetched: dict[str, list[dict]] = {}
         for library in targets:
             rows: list[dict] = []
             for kind in collection_kinds(supported[library]):
                 began = time.monotonic()
                 bar.asking(kind)
+                pace = paces[bounds_of(kind)]
                 found = fetch_kind(
                     self.api,
                     library,
@@ -1058,12 +1072,15 @@ class Library(threading.Thread):
                     self._stop_event.is_set,
                     on_page=functools.partial(bar.track, kind),
                     api_factory=getattr(self, "api_factory", None),
+                    pace=pace,
+                    pause=self._stop_event.wait,
                 )
                 LOG.debug(
-                    "enumerated %d %s in %.1f s",
+                    "enumerated %d %s in %.1f s: %s",
                     len(found),
                     kind,
                     time.monotonic() - began,
+                    pace,
                 )
                 rows.extend(found)
             fetched[library] = rows
@@ -1324,6 +1341,7 @@ class Library(threading.Thread):
                     kind,
                     self._stop_event.is_set,
                     {"MinDateLastSaved": watermark},
+                    pause=self._stop_event.wait,
                 ):
                     if item["Id"] not in membership:
                         membership[item["Id"]] = library
@@ -1356,22 +1374,29 @@ class Library(threading.Thread):
     def fetch_items(self, ids: Iterable[str]) -> list[dict[str, Any]]:
         """Full DTOs by id; the server lists only what this user may see."""
         result: list[dict] = []
-        ids = list(ids)
-        for start in range(0, len(ids), IDS_PER_REQUEST):
+        wanted = list(ids)
+
+        def ask(client: "Api", page: Page) -> tuple[int, None, list[dict[str, Any]]]:
             if self._stop_event.is_set():
                 raise InterruptedError("item fetch stopped")
-            chunk = ids[start : start + IDS_PER_REQUEST]
-            page = self.api.items(
-                {"userId": self.api.user_id, "Ids": ",".join(chunk), "Fields": FIELDS}
-            )
-            rows = page.get("Items")
+            chunk = wanted[page.start : page.start + page.limit]
+            rows = client.items(
+                {"userId": client.user_id, "Ids": ",".join(chunk), "Fields": FIELDS},
+                paced=True,
+            ).get("Items")
             if not isinstance(rows, list):
                 raise ValueError("incomplete item fetch")
-            result.extend(
-                metadata.compact(i)
-                for i in rows
-                if isinstance(i, dict) and i.get("Id") and i.get("Name")
-            )
+            return len(rows), None, rows
+
+        with Pagers(ask, self.api, "item") as rounds:
+            for answer in walk(
+                rounds, Pace(IDS, 1), self._stop_event.wait, total=len(wanted)
+            ):
+                result.extend(
+                    metadata.compact(i)
+                    for i in answer.body
+                    if isinstance(i, dict) and i.get("Id") and i.get("Name")
+                )
         attach_extras(self.api, result, self._stop_event.is_set)
         return result
 

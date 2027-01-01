@@ -681,7 +681,7 @@ def test_every_publish_path_attaches_a_movie_s_features():
         user_id = "u"
         calls = []
 
-        def items(self, params):
+        def items(self, params, paced=False):
             return {
                 "TotalRecordCount": 1,
                 "Items": [movie(SpecialFeatureCount=1)],
