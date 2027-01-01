@@ -325,18 +325,26 @@ def test_any_other_failure_ends_the_listing_at_once():
 
 def test_what_answered_beside_the_page_that_ended_a_listing_is_handed_over():
     """The listing goes on from there; a page after the gap is no use to it."""
-    server = Scripted(
+
+    class LastFirst(Scripted):
+        """The page that fails is answered ahead of those asked for before."""
+
+        def answer(self):
+            self.flying.sort(key=lambda asked: asked[0].start != 75)
+            return super().answer()
+
+    server = LastFirst(
         200,
         lambda page, nth: ServerUnreachable("no route") if page.start == 75 else None,
     )
-    pacing = Pace(VIDEO._replace(most=25))
-    pacing.width = 3
+    pacing = Pace(VIDEO._replace(most=25), widest=4)
+    pacing.width = 4
     handed = []
     with pytest.raises(ServerUnreachable):
         for answer in walk(server, pacing, server.rest):
             handed.append(answer.page.start)
+    assert [page.start for page in server.asked] == [0, 25, 50, 75, 100]
     assert handed == [0, 25, 50]
-    assert [page.start for page in server.asked] == [0, 25, 50, 75, 100, 125]
 
 
 def test_a_stop_during_a_rest_asks_for_nothing_more():
