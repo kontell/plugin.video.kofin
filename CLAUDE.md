@@ -1058,10 +1058,13 @@ What remains is kofin's own:
 - **A listing that failed is gone on with, not started over** (`library.Listing`,
   `Library._listings`). What every kind of every library had brought is kept until all of it is
   published, for half an hour after the last page; the rows are in memory alone, so a Kodi
-  restart starts over. The next try begins with the last row held, which has to be there still
-  with the total the same, or that listing starts again: an item deleted while another was added
-  leaves the total alone and moves every row after it. A kind that was complete costs that one
-  row. A listing that contradicts itself (a repeat, a short page, a total that moved) is never
+  restart starts over. The next try asks first whether the rows held still stand (`_stands`): as
+  many in all and nothing saved since the listing began proves it in two requests of one row,
+  and where something was saved their ids are compared, which costs the server a hundredth of
+  listing a movie and a fifth of a song. The last row alone does not tell: one item deleted and
+  one added ahead of it leave it, and the total, where they were. What no longer stands is listed
+  from the start. A library's kept listings go when it is published, never with another's
+  (`_let_go`). A listing that contradicts itself (a repeat, a short page, a total that moved) is never
   gone on with. The change feed is read from before the first page of the oldest listing used,
   and is set back to there when a catch-up has read past it in the meantime
   (`Library._rewind`), or a change to a row listed before the failure would be lost. The failure
