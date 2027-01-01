@@ -1064,7 +1064,7 @@ def _streams(
 # acknowledgement made under the old one is compared again and not taken
 # on trust (inputs_token). A pass that finds a number other than the one
 # the last pass stamped compares every row (Native.reconcile).
-SERIALIZER = 6
+SERIALIZER = 7
 
 
 def inputs_token(

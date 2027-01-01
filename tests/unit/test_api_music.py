@@ -1601,6 +1601,24 @@ def test_song_identity_lookups_use_the_url(store, backend, kodi, monkeypatch):
     assert not directory_reads or len(directory_reads) == 1
 
 
+def test_a_song_filed_with_a_whole_date_for_its_year_is_filed_again(
+    store, backend, kodi, monkeypatch
+):
+    """Nothing pending names a song an earlier build acknowledged: what its
+    payload comes to now is the serializer's number to say."""
+    items = album_bundle(songs=1)
+    items[2].update(ProductionYear=20180915, PremiereDate=None)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(metadata, "release_year", lambda item: item["ProductionYear"])
+        earlier.setattr(metadata, "SERIALIZER", metadata.SERIALIZER - 1)
+        store.publish(items, library=LIB)
+        backend.reconcile()
+    assert [row["year"] for row in kodi.songs.values()] == [20180915]
+    assert not store.pending()
+    backend.reconcile()
+    assert [row["year"] for row in kodi.songs.values()] == [2018]
+
+
 def test_music_enumeration_lists_three_kinds_with_light_fields(store, monkeypatch):
     from tests.unit.apifixtures import Server, worker
 
