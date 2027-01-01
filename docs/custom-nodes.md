@@ -57,7 +57,9 @@ plugin://plugin.video.kofin/?mode=browse&type=movies&folder=genre-<genre id>&max
 plugin://plugin.video.kofin/?mode=browse&type=movies&folder=genres&maxrating=12
 ```
 
-The listing holds the titles rated that high or lower, on top of what the folder selects, and the folders in it open with the same limit. A 25-row listing fills up with the next titles that qualify; only Next up does not, and lists those of its 25 that do.
+The listing holds the titles rated that high or lower, on top of what the folder selects, and the folders in it open with the same limit.
+
+A 25-row listing fills up with the next titles that qualify. It looks through the first 200 that are rated low enough or have no rating, so it can stay short, or empty, where most titles have none. Next up does not fill up: it lists those of its 25 that qualify.
 
 - Titles without a rating are left out, and so is music, which has none. A collection counts by the rating the server gives it, the lowest of its films.
 - A rating the server does not know lists nothing. A user with parental restrictions may be listed everything they may see instead, so check the spelling.

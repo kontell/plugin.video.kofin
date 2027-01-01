@@ -159,6 +159,15 @@ def test_a_node_of_so_many_finds_them_past_the_titles_it_passes_over():
     assert [len(p["Ids"].split(",")) for p in api.asked[2:]] == [25]
 
 
+def test_it_looks_no_further_than_as_many_titles_as_a_request_names():
+    """A widget over a library without ratings is not the whole library's
+    worth of requests: it comes up short."""
+    titles = [(title(n), None if n < 190 else "PG") for n in range(400)]
+    api = Jellyfin(titles)
+    found = rated.items(api, dict(ALL, Limit=25), "12")
+    assert names(found) == list(range(190, 200)) and len(api.asked) == 3
+
+
 def test_a_library_is_fetched_by_as_many_ids_as_a_request_holds():
     titles = [(title(n), "R" if n % 5 == 0 else "PG") for n in range(1, 1001)]
     api = Jellyfin(titles)
