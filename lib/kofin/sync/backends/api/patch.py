@@ -102,6 +102,12 @@ def assets_dropped(previous: dict[str, Any], applied: dict[str, Any]) -> bool:
 # widget hears.
 ANNOUNCED = frozenset(("playcount", "lastplayed"))
 
+# The fields a row is never acknowledged without (Applier.confirm). An
+# acknowledged play state the row does not hold reads as the viewer's own
+# edit on the next pass (local_edits) and is sent to the server; the ids say
+# whose row it is.
+ESSENTIAL = frozenset(("playcount", "lastplayed", "resume", "uniqueid"))
+
 
 class Patch:
     def __init__(
@@ -187,13 +193,7 @@ class Applier:
 
     def fail(self, record: Record, error: Exception, errors: list[Exception]) -> None:
         """Record a failure for the batch and keep the error for the pass."""
-        self._failures.append(
-            (
-                record.item_id,
-                record.generation,
-                type(error).__name__ + ": " + str(error),
-            )
-        )
+        self._failures.append((record.item_id, record.generation, reason(error)))
         errors.append(error)
         if len(self._failures) >= 200:
             self.commit()
@@ -920,26 +920,58 @@ class Applier:
                 row = self.row_for(record)
                 if row is None:
                     raise RuntimeError("%s row vanished after its patch" % kind)
-                if not matches(row, patch.compare):
-                    fields = [
-                        key
-                        for key, value in patch.compare.items()
-                        if not matches(row, {key: value})
-                    ]
-                    raise RuntimeError(
-                        "%s detail readback differs: %s" % (kind, ", ".join(fields))
-                    )
-                self.ack(
-                    record.item_id,
-                    record.generation,
-                    patch.kodi_id,
-                    patch.applied,
-                    kind,
-                )
+                self.confirm(patch, row)
             except InterruptedError:
                 raise
             except Exception as error:
                 self.fail(record, error, errors)
+
+    def confirm(self, patch: Patch, row: dict[str, Any]) -> None:
+        """Acknowledge a patch against the row read back after it.
+
+        A field Kodi took and did not keep fails the row, and the pass with
+        it. When the retry reads the same back for the same payload, the row
+        is acknowledged with the field on record: a value Kodi cannot hold
+        would otherwise fail every pass for ever, and a pass that never
+        completes compares the whole library on each. A later compare, a
+        repair's, sends the field again and settles at once if nothing
+        changed.
+        """
+        record = patch.record
+        applied = patch.applied
+        fields = [
+            key
+            for key, value in patch.compare.items()
+            if not matches(row, {key: value})
+        ]
+        if fields:
+            error = RuntimeError(
+                "%s detail readback differs: %s" % (record.kind, ", ".join(fields))
+            )
+            if not ESSENTIAL.isdisjoint(fields) or not self._refused(
+                record, fields, error
+            ):
+                raise error
+            applied = dict(applied, refused=fields)
+        self.ack(record.item_id, record.generation, patch.kodi_id, applied, record.kind)
+
+    def _refused(self, record: Record, fields: list[str], error: RuntimeError) -> bool:
+        """Whether Kodi has refused these fields of the item before: on
+        record since an earlier compare, or the failure its last pass stored
+        for this very payload (a new payload clears it)."""
+        mapping = self.mapping(record.item_id)
+        if mapping and set(fields) <= set(mapping.applied.get("refused") or ()):
+            return True
+        state = self.store.state(record.item_id)
+        if state is None or state.error != reason(error):
+            return False
+        LOG.warning(
+            "Kodi does not keep the %s sent for %s %s; the row is left as it is",
+            " and ".join(fields),
+            record.kind.lower(),
+            record.item_id,
+        )
+        return True
 
     def flush(self, queue: list[Patch], errors: list[Exception]) -> None:
         if not queue:
@@ -1022,23 +1054,7 @@ class Applier:
                     record.kind, row, record.library, record.item_id, record.parent_id
                 ):
                     raise RuntimeError("%s ownership changed" % record.kind)
-                if not matches(row, patch.compare):
-                    fields = [
-                        key
-                        for key, value in patch.compare.items()
-                        if not matches(row, {key: value})
-                    ]
-                    raise RuntimeError(
-                        "%s detail readback differs: %s"
-                        % (record.kind, ", ".join(fields))
-                    )
-                self.ack(
-                    record.item_id,
-                    record.generation,
-                    patch.kodi_id,
-                    patch.applied,
-                    record.kind,
-                )
+                self.confirm(patch, row)
                 cache_key: Any = record.item_id
                 if record.kind == "Season":
                     cache_key = int(record.item.get("IndexNumber") or 0)
@@ -1051,6 +1067,11 @@ class Applier:
                 raise
             except Exception as error:
                 self.fail(record, error, errors)
+
+
+def reason(error: Exception) -> str:
+    """A failure as the catalogue keeps it beside the item."""
+    return type(error).__name__ + ": " + str(error)
 
 
 def moved_parts(before: Optional[dict[str, str]], now: dict[str, str]) -> str:
