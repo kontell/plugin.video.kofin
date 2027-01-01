@@ -16,6 +16,7 @@ from collections.abc import Collection
 from typing import Any, Callable, Optional
 
 from kofin.core.log import Logger
+from kofin.core.release import release_year
 
 LOG = Logger(__name__)
 
@@ -146,7 +147,7 @@ def item_dirs(item: JsonDict) -> tuple[str, Optional[str]]:
     item_type = item.get("Type", "")
     if item_type == "Movie":
         title = sanitize(str(item.get("Name") or ""))
-        year = item.get("ProductionYear")
+        year = release_year(item)
         return (
             posixpath.join(MOVIES_DIR, "%s (%s)" % (title, year) if year else title),
             None,

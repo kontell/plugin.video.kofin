@@ -111,12 +111,16 @@ class Patch:
         desired: dict[str, Any],
         compare: dict[str, Any],
         applied: dict[str, Any],
+        ahead: Sequence[dict[str, Any]] = (),
     ) -> None:
         self.record = record
         self.kodi_id = kodi_id
         self.desired = desired
         self.compare = compare
         self.applied = applied
+        # Setter calls the row needs before the one that sends ``desired``
+        # (release_steps).
+        self.ahead = ahead
 
 
 class Applier:
@@ -710,7 +714,9 @@ class Applier:
             for key, value in compare.items()
         ):
             self.unannounced = True
-        return Patch(record, kodi_id, desired, compare, applied)
+        return Patch(
+            record, kodi_id, desired, compare, applied, release_steps(desired, row)
+        )
 
     def plan_music(
         self, record: Record, row: dict[str, Any], repair: bool
@@ -950,6 +956,17 @@ class Applier:
             # Writes announced during a music scan are a transaction to the
             # home widgets: hold the scanner for the burst (native.hold).
             self.native.hold("music")
+        # One Kodi refuses shows in the readback of the setter it was for.
+        ahead: list[tuple[str, Optional[dict[str, Any]]]] = [
+            (
+                KINDS[patch.record.kind].setter,
+                dict(step, **{KINDS[patch.record.kind].id_param: patch.kodi_id}),
+            )
+            for patch in patches
+            for step in patch.ahead
+        ]
+        if ahead:
+            rpc_batch(ahead)
         setters: list[tuple[str, Optional[dict[str, Any]]]] = []
         for patch in patches:
             table = KINDS[patch.record.kind]
@@ -1081,6 +1098,25 @@ def local_edits(
     ):
         edits["position"] = position
     return edits
+
+
+def release_steps(desired: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The setter calls a movie's or a music video's row needs before it can
+    take the desired year, when the server has no release date.
+
+    Kodi keeps one release date for these kinds, a full date or a bare year.
+    A year sent to a row that holds a full date changes nothing, and neither
+    does a year of 0. An empty ``premiered`` clears a full date, but not a
+    bare year, and Kodi reads no year from the same call.
+    """
+    held = row.get("year") or 0
+    if "premiered" in desired or desired.get("year", held) == held:
+        return []
+    if row.get("premiered"):
+        return [{"premiered": ""}]
+    if desired["year"]:
+        return []
+    return [{"premiered": "%04d-01-01" % held}, {"premiered": ""}]
 
 
 def tag_key(tag: str) -> str:

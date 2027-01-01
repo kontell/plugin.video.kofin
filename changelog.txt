@@ -1,3 +1,6 @@
+v1.0.4
+- Movies and music videos whose year is sent as a full date no longer keep the library updating over and over.
+
 v1.0.3
 - Playlists made or changed in Jellyfin reach Kodi without a library update.
 - A video started just as a song ends shows as playing in Jellyfin.

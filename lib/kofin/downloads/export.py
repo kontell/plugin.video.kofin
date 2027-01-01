@@ -14,6 +14,7 @@ from typing import Any, Optional
 from xml.sax.saxutils import escape
 
 from kofin.core.log import Logger
+from kofin.core.release import release_year
 from kofin.sync.model import PROVIDER_PRIORITY
 
 LOG = Logger(__name__)
@@ -90,7 +91,7 @@ def movie_nfo(item: JsonDict) -> str:
         "movie",
         [
             _field("title", item.get("Name")),
-            _field("year", item.get("ProductionYear")),
+            _field("year", release_year(item) or ""),
             _field("premiered", _date_part(item.get("PremiereDate"))),
             _field("plot", item.get("Overview")),
         ]
@@ -118,7 +119,7 @@ def tvshow_nfo(series: JsonDict) -> str:
         "tvshow",
         [
             _field("title", series.get("Name")),
-            _field("year", series.get("ProductionYear")),
+            _field("year", release_year(series) or ""),
             _field("plot", series.get("Overview")),
         ]
         + uniqueid_lines(series.get("ProviderIds")),
@@ -147,7 +148,7 @@ def album_nfo(album: JsonDict) -> str:
                 # <year> rather than <releasedate>: Kodi falls back to it when
                 # the ISO date is absent, and ProductionYear is the field
                 # every Jellyfin album actually has.
-                _field("year", album.get("ProductionYear")),
+                _field("year", release_year(album) or ""),
                 _field("review", album.get("Overview")),
                 _field("musicbrainzalbumid", _provider(album, "MusicBrainzAlbum")),
                 _field(
