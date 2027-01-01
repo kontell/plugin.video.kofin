@@ -932,11 +932,11 @@ class Applier:
 
         A field Kodi took and did not keep fails the row, and the pass with
         it. When the retry reads the same value back for the same payload, the
-        row is acknowledged with both on record: a value Kodi cannot hold
-        would otherwise fail every pass for ever, and a pass that never
-        completes compares the whole library on each. A later compare, a
-        repair's, sends the field again and settles at once if nothing
-        changed.
+        row is acknowledged with what was sent and what came back on record: a
+        value Kodi cannot hold would otherwise fail every pass for ever, and a
+        pass that never completes compares the whole library on each. A later
+        compare, a repair's, sends the field again and settles at once if
+        neither changed.
         """
         record = patch.record
         applied = patch.applied
@@ -946,7 +946,11 @@ class Applier:
             if not matches(row, {key: value})
         ]
         if fields:
-            held = {key: told(row.get(key), patch.compare[key]) for key in fields}
+            held = {
+                key: "%s for %s" % (told(row.get(key), sent), told(sent, sent))
+                for key, sent in patch.compare.items()
+                if key in fields
+            }
             error = RuntimeError(
                 "%s detail readback differs: %s"
                 % (record.kind, ", ".join("%s is %s" % pair for pair in held.items()))
@@ -962,10 +966,10 @@ class Applier:
         self, record: Record, held: dict[str, str], error: RuntimeError
     ) -> bool:
         """Whether Kodi has read these fields of the item back like this
-        before: on record since an earlier compare, or in the failure its last
-        pass stored for this very payload (a new payload clears it). A value
-        that moved between the two was written by something else, and is no
-        refusal."""
+        before, for the same values: on record since an earlier compare, or in
+        the failure its last pass stored for this very payload (a new payload
+        clears it). A value that moved between the two was written by something
+        else, and is no refusal."""
         mapping = self.mapping(record.item_id)
         settled = mapping.applied.get("refused") if mapping else None
         if isinstance(settled, dict) and held.items() <= settled.items():
