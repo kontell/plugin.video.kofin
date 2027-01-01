@@ -1273,6 +1273,42 @@ def test_a_field_kodi_does_not_keep_fails_one_pass_and_settles(
     assert "refused" not in store.mapping("a").applied
 
 
+@pytest.mark.parametrize(
+    "field, server, ours, viewers",
+    [
+        ("tag", {"Tags": ["Old"]}, "Old", "Mine"),
+        ("art", {"ImageTags": {"Logo": "l"}}, "clearlogo", "banner"),
+        ("ratings", {"CommunityRating": 7.5}, "default", "mine"),
+    ],
+)
+def test_what_kodi_does_not_take_off_stays_kofins_to_take_off(
+    store, backend, kodi, monkeypatch, field, server, ours, viewers
+):
+    """A compare keeps what it takes for the viewer's, so an entry that came
+    off the server alone would stay on the settled row for good."""
+    store.publish([movie(**server)], library=LIB)
+    backend.reconcile()
+    row = kodi.owned("Movie")["a"]
+    if field == "tag":
+        row["tag"] = row["tag"] + [viewers]
+    else:
+        row[field] = dict(row[field], **{viewers: row[field][ours]})
+    with monkeypatch.context() as refusing:
+        _never_keeps(kodi, refusing, "VideoLibrary.SetMovieDetails", field)
+        store.publish([movie()], library=LIB)
+        with pytest.raises(RuntimeError, match="readback differs: %s is" % field):
+            backend.reconcile()
+        backend.reconcile()
+        assert not store.pending()
+        assert viewers not in store.mapping("a").applied["owned"][field]
+        backend.reconcile(repair=True)
+        assert {ours, viewers} <= set(kodi.owned("Movie")["a"][field])
+    backend.reconcile(repair=True)
+    left = set(kodi.owned("Movie")["a"][field])
+    assert viewers in left and ours not in left
+    assert ours not in store.mapping("a").applied["owned"][field]
+
+
 def test_a_value_that_moves_between_two_tries_is_no_refusal(
     store, backend, kodi, monkeypatch
 ):
