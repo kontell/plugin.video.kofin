@@ -302,7 +302,9 @@ What remains is kofin's own:
   completes compares the whole library on every retry. When the retry reads the same value back
   for the same payload, the row is acknowledged with what was sent and what came back on record
   (`refused`) and one warning; each later compare sends the field again and settles at once if
-  both are the same once more, and another value gets a retry of its own. A value that moved was written by something else, and is no refusal. The warning means a
+  both are the same once more, and another value gets a retry of its own. A tag, an art or a
+  rating that was to come off and did not stays Kofin's in the acknowledgement (`still_owned`):
+  a later compare would take it for the viewer's and keep it. A value that moved was written by something else, and is no refusal. The warning means a
   serializer rule is missing. Play state and the ids are never settled without (`ESSENTIAL`):
   an acknowledged play state the row does not hold reads as the viewer's own edit on the next
   pass and goes to the server.
