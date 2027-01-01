@@ -959,7 +959,13 @@ class Applier:
                 record, held, error
             ):
                 raise error
-            applied = dict(applied, refused=held)
+            mapping = self.mapping(record.item_id)
+            before = mapping.applied.get("owned", {}) if mapping else {}
+            applied = dict(
+                applied,
+                refused=held,
+                owned=still_owned(applied.get("owned", {}), before, patch.compare, row),
+            )
         self.ack(record.item_id, record.generation, patch.kodi_id, applied, record.kind)
 
     def _refused(
@@ -1238,6 +1244,29 @@ def merge(
         compare.pop("uniqueid", None)
         desired.pop("uniqueid", None)
     return compare
+
+
+def still_owned(
+    owned: dict[str, list[str]],
+    before: dict[str, list[str]],
+    wanted: dict[str, Any],
+    row: dict[str, Any],
+) -> dict[str, list[str]]:
+    """``owned`` with what was Kofin's before, was to come off and is on the
+    row yet: the next ``merge`` would take it for the viewer's and keep it."""
+    result = dict(owned)
+    for field in ("tag", "art", "ratings"):
+        if field not in wanted:
+            continue
+        sent, shown, ours = wanted[field], row.get(field) or {}, before.get(field, [])
+        if field == "tag":
+            extra = {tag_key(tag) for tag in shown} - {tag_key(tag) for tag in sent}
+            left = {tag for tag in ours if tag_key(tag) in extra}
+        else:
+            left = {key for key in ours if sent.get(key, "") is None and shown.get(key)}
+        if left:
+            result[field] = sorted(left.union(result.get(field, [])))
+    return result
 
 
 def matches(row: dict[str, Any], desired: dict[str, Any]) -> bool:
