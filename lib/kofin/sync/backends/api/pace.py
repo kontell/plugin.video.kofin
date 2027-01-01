@@ -214,8 +214,10 @@ def walk(
     pace: Pace,
     pause: Callable[[float], bool],
     total: Optional[int] = None,
+    start: int = 0,
 ) -> Iterator[Answer]:
-    """Every page of a listing, in its order, asked for as ``pace`` has it.
+    """Every page of a listing from ``start``, in its order, asked for as
+    ``pace`` has it.
 
     A listing without a ``total`` has its first page asked for alone, whose
     answer says how long it is; one that brings fewer items than both the
@@ -228,12 +230,12 @@ def walk(
     # Pages to ask for again, all of them ahead of ``cursor``.
     again: deque[Page] = deque()
     ready: dict[int, Answer] = {}
-    cursor = handed = 0
+    cursor = handed = start
 
     def plan() -> list[Page]:
         nonlocal cursor
         if total is None:
-            return [Page(0, pace.size)]
+            return [Page(start, pace.size)]
         pages: list[Page] = []
         while len(pages) < pace.width and (again or cursor < total):
             if again:
@@ -284,10 +286,10 @@ def walk(
             if total is None:
                 first = answers[0]
                 total = first.total or 0
-                cursor = first.page.limit
-                if 0 < first.items < min(cursor, total):
+                cursor = start + first.page.limit
+                if 0 < first.items < min(cursor, total) - start:
                     pace.cap(first.items)
-                    cursor = first.items
-                    ready[0] = first._replace(page=Page(0, cursor))
+                    cursor = start + first.items
+                    ready[start] = first._replace(page=Page(start, first.items))
         pages = plan()
     yield from take()

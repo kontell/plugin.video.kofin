@@ -320,6 +320,21 @@ def test_the_next_round_is_asked_for_before_the_last_is_taken():
     ]
 
 
+def test_a_listing_gone_on_with_begins_where_it_is_told():
+    server = Scripted(100)
+    handed = [
+        (answer.page.start, answer.items)
+        for answer in walk(server.ask, Pace(VIDEO), server.rest, start=60)
+    ]
+    assert handed == [(60, 25), (85, 15)]
+    capped = Scripted(100, most=7)
+    handed = [
+        (answer.page.start, answer.items)
+        for answer in walk(capped.ask, Pace(VIDEO), capped.rest, start=80)
+    ]
+    assert handed == [(80, 7), (87, 7), (94, 6)]
+
+
 def test_a_listing_of_known_length_asks_for_no_more_than_it():
     server = Scripted(0, took=1.0)
     server.total = 120

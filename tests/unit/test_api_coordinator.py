@@ -1407,6 +1407,216 @@ def test_two_pages_need_no_second_client(monkeypatch):
     assert not workers and log == [0, 10]
 
 
+def _dropping(server, start):
+    """``server`` goes away once, at the first page that would hold row
+    ``start``."""
+    from kofin.core.http import ServerUnreachable
+
+    gone = []
+
+    def drop(at, reply):
+        if not gone and at <= start < at + len(reply["Items"]):
+            gone.append(at)
+            raise ServerUnreachable("GET /Items: no route")
+        return reply
+
+    server.tamper = drop
+
+
+def test_a_failed_listing_goes_on_from_its_last_row(monkeypatch):
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, log = paged(monkeypatch, 95)
+    _dropping(server, 55)
+    listing = Listing(1)
+    with pytest.raises(ListingStopped, match="Movie listing stopped at 50 of 95"):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    assert len(listing.rows) == 50
+    log.clear()
+    progress = []
+    rows = fetch_kind(
+        server,
+        LIB,
+        "Movie",
+        listing=listing,
+        on_page=lambda done, total: progress.append(done),
+    )
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(95)]
+    # One row back, which has to be the one it holds.
+    assert log == [49, 59, 69, 79, 89]
+    assert progress[0] == 59
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_a_listing_of_a_row_or_two_is_gone_on_with(monkeypatch, rows):
+    from kofin.sync.backends.api.library import Listing
+
+    server, _, _, log = paged(monkeypatch, rows)
+    listing = Listing(1)
+    first = list(fetch_kind(server, LIB, "Movie", listing=listing))
+    log.clear()
+    assert fetch_kind(server, LIB, "Movie", listing=listing) == first
+    assert log == [rows - 1]
+
+
+@pytest.mark.parametrize("added", [0, 1, 2])
+def test_a_listing_that_moved_while_it_waited_starts_again(monkeypatch, added):
+    """One deleted and one added leave the total alone: the row the next
+    page begins with tells."""
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, log = paged(monkeypatch, 40)
+    _dropping(server, 25)
+    listing = Listing(1)
+    with pytest.raises(ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    del server.rows[3]
+    server.rows += [movie("new%d" % n) for n in range(added)]
+    log.clear()
+    rows = fetch_kind(server, LIB, "Movie", listing=listing)
+    assert [r["Id"] for r in rows] == [r["Id"] for r in server.rows]
+    assert log[:2] == [19, 0]
+
+
+def test_a_listing_that_contradicts_itself_is_not_gone_on_with(monkeypatch):
+    from kofin.sync.backends.api.library import Listing
+
+    def repeat(start, reply):
+        if start == 30:
+            reply["Items"][0]["Id"] = "m0001"
+        return reply
+
+    server, _, _, _ = paged(monkeypatch, 95, repeat)
+    listing = Listing(1)
+    with pytest.raises(ValueError):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    assert not listing.rows and not listing.seen
+
+
+def test_extras_attached_before_a_listing_stopped_are_not_asked_for_again(monkeypatch):
+    from kofin.core.http import ServerUnreachable
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, _ = paged(monkeypatch, 3)
+    for row in server.rows:
+        row["SpecialFeatureCount"] = 1
+    asked = []
+
+    def features(item_id):
+        asked.append(item_id)
+        if len(asked) == 2:
+            raise ServerUnreachable("no route")
+        return [{"Id": "x" + item_id, "Name": "Extra"}]
+
+    server.special_features = features
+    listing = Listing(1)
+    with pytest.raises(ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    rows = fetch_kind(server, LIB, "Movie", listing=listing)
+    assert asked == ["m0000", "m0001", "m0001", "m0002"]
+    assert all(len(row["SpecialFeatures"]) == 1 for row in rows)
+
+
+def _gone_at(server, library, kind):
+    """``server`` goes away once, when asked for ``kind`` in ``library``."""
+    from kofin.core.http import ServerUnreachable
+
+    asked, gone, real = [], [], server.items
+
+    def items(params, paced=False):
+        asked.append((params.get("ParentId"), params.get("IncludeItemTypes"), params))
+        if not gone and asked[-1][:2] == (library, kind):
+            gone.append(1)
+            raise ServerUnreachable("no route")
+        return real(params)
+
+    server.items = items
+    return asked
+
+
+def test_a_failed_enumeration_keeps_the_libraries_it_had_listed(store, monkeypatch):
+    """The next try asks for their last row alone, and the change feed is read
+    from before the first of them."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.changefeed import unix_to_watermark
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(30)], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    clock = iter([1000, 5000])
+    monkeypatch.setattr(w, "_server_now", lambda: next(clock), raising=False)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    assert not store.records(pinned=False)
+    asked.clear()
+    w.full_sync()
+    movies = [p for lib, kind, p in asked if (lib, kind) == (LIB, "Movie")]
+    assert [p["StartIndex"] for p in movies] == [29]
+    assert len(store.records(pinned=False)) == 30 + len(show_bundle())
+    assert store.watermark()[0] == unix_to_watermark(1000)
+    assert not w._listings
+
+
+def test_what_a_failed_enumeration_listed_is_let_go_after_half_an_hour(
+    store, monkeypatch
+):
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(30)], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    now = time.time()
+    monkeypatch.setattr(library.time, "time", lambda: now + library.LISTING_KEPT + 60)
+    asked.clear()
+    w.full_sync()
+    movies = [p for lib, kind, p in asked if (lib, kind) == (LIB, "Movie")]
+    assert movies[0]["StartIndex"] == 0
+
+
+def test_a_library_deselected_while_its_listing_waits_is_forgotten(store, monkeypatch):
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(3)], LIB2: show_bundle()})
+    _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    w.publish_selection = lambda: None
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    assert {key[0] for key in w._listings} == {LIB, LIB2}
+    w.drop_libraries([LIB])
+    assert {key[0] for key in w._listings} == {LIB2}
+
+
+def test_one_library_listed_late_has_the_feed_read_again_from_its_first_page(
+    store, monkeypatch
+):
+    """A catch-up in between has read past a change to what was listed."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.changefeed import unix_to_watermark
+
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    store.set_watermark(watermark=unix_to_watermark(900), enumerated=1.0)
+    clock = iter([1000, 5000])
+    monkeypatch.setattr(w, "_server_now", lambda: next(clock), raising=False)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync([LIB2])
+    store.set_watermark(watermark=unix_to_watermark(4000))
+    w.full_sync([LIB2])
+    assert store.watermark()[0] == unix_to_watermark(1000)
+
+
+def test_a_try_that_got_further_is_not_the_same_failure_again():
+    from kofin.sync.backends.api.library import ListingStopped, _signature
+
+    texts = ["Movie listing stopped at %d of 95: no route" % n for n in (20, 50, 50)]
+    first, second, third = (_signature(ListingStopped(text)) for text in texts)
+    assert first != second and second == third
+
+
 def _whitelist(monkeypatch, *libraries):
     from kofin.sync.backends.api import library
 

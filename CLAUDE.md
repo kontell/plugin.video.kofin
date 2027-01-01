@@ -1041,6 +1041,18 @@ What remains is kofin's own:
   and for one account, or the enumeration fails. A paced request (`Http.request(paced=True)`)
   is replayed for a lost connection alone; every other GET keeps its replay after a read
   timeout, which is how a connection that died without a word is noticed.
+- **A listing that failed is gone on with, not started over** (`library.Listing`,
+  `Library._listings`). What every kind of every library had brought is kept until all of it is
+  published, for half an hour after the last page; the rows are in memory alone, so a Kodi
+  restart starts over. The next try begins with the last row held, which has to be there still
+  with the total the same, or that listing starts again: an item deleted while another was added
+  leaves the total alone and moves every row after it. A kind that was complete costs that one
+  row. A listing that contradicts itself (a repeat, a short page, a total that moved) is never
+  gone on with. The change feed is read from before the first page of the oldest listing used,
+  and is set back to there when a catch-up has read past it in the meantime
+  (`Library._rewind`), or a change to a row listed before the failure would be lost. The failure
+  says how far the listing got, so a try that got further is not the same failure again and the
+  next comes soon (`_signature`).
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
   Without #4 they are rollback journals, and the switch is the user's to make: the mode lives
   in the file, so a profile the SQL build or the companion ever switched is already WAL. What the
