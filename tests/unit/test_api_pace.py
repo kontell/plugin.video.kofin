@@ -354,12 +354,13 @@ class Answers:
     def __init__(self, pacing):
         self.pacing, self.now = pacing, 0.0
 
-    def __call__(self, took, *pages):
+    def __call__(self, took, *pages, total=9999):
         pacing = self.pacing
         pages = pages or [Page(0, pacing.size)] * pacing.width
         began, self.now = self.now, self.now + took
         for page in pages:
-            pacing.answered(Answer(page, None, page.limit, 9999, None, began, self.now))
+            items = min(page.limit, total - page.start)
+            pacing.answered(Answer(page, None, items, total, None, began, self.now))
 
 
 def test_a_page_grows_and_shrinks_towards_the_target():
@@ -395,6 +396,14 @@ def test_a_short_last_page_never_makes_the_next_listing_ask_for_more():
     assert pacing.size == VIDEO.first
     answers(9.0, Page(9996, 3))
     assert pacing.size == VIDEO.first // 2
+
+
+@pytest.mark.parametrize("took", [0.001, 0.2, pace.TARGET])
+def test_a_listing_shorter_than_a_page_says_nothing_of_the_next(took):
+    """Three artists, before the albums and the songs."""
+    pacing = Pace(MUSIC)
+    Answers(pacing)(took, Page(0, MUSIC.first), total=3)
+    assert (pacing.size, pacing.width) == (MUSIC.first, 1)
 
 
 def test_a_wider_one_that_does_not_pay_is_undone_for_good():

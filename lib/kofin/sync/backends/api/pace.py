@@ -174,12 +174,11 @@ class Pace:
     def _fit(self, answer: Answer) -> None:
         """The size that would have taken ``TARGET``, a doubling or a halving
         away at most."""
-        limit = answer.page.limit
-        if limit >= self.size:
-            low, high = limit // 2, limit * 2
+        if answer.items >= self.size:
+            low, high = answer.items // 2, answer.items * 2
         elif answer.took > TARGET:
-            # Shorter than pages are now, a listing's last one say, it tells
-            # that the server is slow, and never that it is quick.
+            # Fewer items than a page holds now, a listing's last ones say,
+            # tell that the server is slow, and never that it is quick.
             low, high = self.size // 2, self.size
         else:
             return
