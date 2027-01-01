@@ -69,6 +69,23 @@ def test_node_query_fields_follow_boundedness():
     assert "MediaStreams" not in node_query("music", "favoritealbums", "v1")["Fields"]
 
 
+def test_every_listing_of_films_or_shows_asks_for_the_trailer(directory):
+    """Skins put up a Trailer button for a row that carries one. The files
+    beside a film are a lookup per item on the server, so none asks for
+    those."""
+    for media, nodes in (
+        ("movies", ("all", "unwatched", "favorites", "genre-g1", "recent", "random")),
+        ("tvshows", ("all", "favoriteshows", "genre-g1", "random")),
+    ):
+        for node in nodes:
+            fields = node_query(media, node, "v1")["Fields"].split(",")
+            assert "RemoteTrailers" in fields, (media, node)
+            assert "LocalTrailerCount" not in fields, (media, node)
+    assert "RemoteTrailers" in browse._search_query("movies", "dune")["Fields"]
+    for node in ("albums", "lastplayed", "genre-g1"):
+        assert "RemoteTrailers" not in node_query("music", node, "v1")["Fields"]
+
+
 def test_bounded_fields_carry_cast_only_on_request():
     """People costs the server time per row, so it rides only the bounded
     listings, and only with browseCast on (off by default)."""

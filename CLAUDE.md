@@ -697,6 +697,13 @@ What remains is kofin's own:
   (`progress.Progress.attend`, `Library.settle_progress`). `close` ends a stretch and leaves
   an attended bar up; only `finish` takes it down, and a retried command does not attend
   again. A stage that counts nothing says so with one of Kodi's own strings.
+- **A trailer is an address Kodi can play, or none** (`listitems.trailer_url`, for synced rows
+  and the add-on's listings alike). Jellyfin keeps the web address of the trailer's page and
+  Kodi opens an address as the file it names: handed the page, the Trailer button of every
+  synced film ended in "error creating demuxer". A YouTube video goes through the YouTube
+  add-on, a media file as it is, and anything else is no trailer, which a skin takes for no
+  button. Listings ask for `RemoteTrailers` and never `LocalTrailerCount`, which the server
+  looks up item by item: 1.8 s became 4.0 s for 1,814 movies.
 - **A library episode's own art is its thumb, and only when it has one** (`metadata.own_art`).
   Given its show's poster, a skin that asks for the poster first showed it on every episode.
   Cast pictures have a cap of their own, 400 (`listitems.person_query`).

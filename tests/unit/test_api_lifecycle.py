@@ -1194,6 +1194,29 @@ def test_rpc_acceptance_without_patch_cannot_confirm(store, backend, kodi):
     assert store.state("a").desired == 2
 
 
+def test_a_row_filed_with_a_page_for_its_trailer_is_given_one_that_plays(
+    store, backend, kodi, monkeypatch
+):
+    """Nothing pending names the row: the serializer's number has the next
+    pass compare it, from the payload the catalogue holds already."""
+    page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    filed = [movie(RemoteTrailers=[{"Url": page}]), movie("b")]
+    with monkeypatch.context() as earlier:
+        earlier.setattr(metadata, "SERIALIZER", metadata.SERIALIZER - 1)
+        earlier.setattr(
+            metadata.listitems,
+            "trailer_url",
+            lambda item: next((t["Url"] for t in item.get("RemoteTrailers") or []), ""),
+        )
+        store.publish(filed, library=LIB)
+        backend.reconcile()
+    assert kodi.owned("Movie")["a"]["trailer"] == page
+    kodi.calls.clear()
+    backend.reconcile()
+    assert kodi.owned("Movie")["a"]["trailer"].endswith("/play/?video_id=dQw4w9WgXcQ")
+    assert len(methods(kodi, "VideoLibrary.SetMovieDetails")) == 1
+
+
 def _never_keeps(kodi, monkeypatch, method, field):
     """A Kodi that answers OK to ``field`` and leaves the row as it was."""
     real = kodi._rpc

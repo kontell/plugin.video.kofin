@@ -119,6 +119,18 @@ def test_native_metadata_normalizes_tags_studios_and_release_year():
     assert result["studio"] == ["Studio one / Studio two"]
 
 
+@pytest.mark.parametrize("make", [movie, series])
+def test_a_synced_row_s_trailer_is_one_kodi_can_play(make):
+    """Kodi opens a trailer as a file, and the page Jellyfin names is none."""
+    page = {"Url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
+    details = metadata.details(make(RemoteTrailers=[page]), SERVER, "key", LIB)
+    assert details["trailer"] == (
+        "plugin://plugin.video.youtube/play/?video_id=dQw4w9WgXcQ"
+    )
+    bare = metadata.details(make(RemoteTrailers=[{"Url": ""}]), SERVER, "key", LIB)
+    assert bare["trailer"] == ""
+
+
 def test_show_and_episode_details_speak_their_setters():
     show = metadata.details(
         series(), SERVER, "key", LIB, seasons=[season("s", number=1, Overview="arc")]

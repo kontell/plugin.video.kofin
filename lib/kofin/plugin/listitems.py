@@ -5,8 +5,10 @@ tag-setter glue so they can be unit tested; the setters are validated by the
 Kodistubs type check and exercised live.
 """
 
+import re
 import time
 from typing import Any, Optional, Union
+from urllib.parse import urlsplit
 
 import xbmc
 import xbmcgui
@@ -106,6 +108,44 @@ def playcount_of(item: JsonDict) -> int:
     if not userdata.get("Played"):
         return 0
     return int(userdata.get("PlayCount") or 0) or 1
+
+
+YOUTUBE_HOSTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
+# The video in each shape of a YouTube address: eleven characters, no more.
+YOUTUBE_ID = re.compile(
+    r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([\w-]{11})(?![\w-])", re.ASCII
+)
+# What a web address of a media file ends in.
+MEDIA_SUFFIXES = (".mp4", ".m4v", ".mkv", ".webm", ".mov", ".m3u8")
+
+
+def trailer_url(item: JsonDict) -> str:
+    """The first of the item's trailers that Kodi can play, or ''.
+
+    Jellyfin keeps the web address of a trailer, and Kodi opens an address as
+    the file it names. A YouTube page is none, so its video goes through the
+    YouTube add-on, which Kodi offers to install; the address of a media file
+    plays as it is. Anything else gives no trailer, which a skin takes for no
+    button, rather than one that fails.
+    """
+    for trailer in item.get("RemoteTrailers") or []:
+        url = str(trailer.get("Url") or "") if isinstance(trailer, dict) else ""
+        try:
+            parts = urlsplit(url.strip())
+        except ValueError:
+            continue
+        if parts.scheme not in ("http", "https"):
+            continue
+        host = (parts.hostname or "").lower()
+        if any(host == name or host.endswith("." + name) for name in YOUTUBE_HOSTS):
+            video = YOUTUBE_ID.search(url)
+            if video:
+                return "plugin://plugin.video.youtube/play/?video_id=%s" % video.group(
+                    1
+                )
+        elif parts.path.lower().endswith(MEDIA_SUFFIXES):
+            return url.strip()
+    return ""
 
 
 def hdr_type(stream: JsonDict) -> str:
@@ -347,6 +387,9 @@ def _fill_video(
         tag.setPlot(item["Overview"])
     if item.get("Taglines"):
         tag.setTagLine(item["Taglines"][0])
+    trailer = trailer_url(item)
+    if trailer:
+        tag.setTrailer(trailer)
     year = release_year(item)
     if year:
         tag.setYear(year)

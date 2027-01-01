@@ -209,6 +209,67 @@ def recorded(monkeypatch):
     return items
 
 
+PLAYER = "plugin://plugin.video.youtube/play/?video_id="
+
+
+@pytest.mark.parametrize(
+    "url, plays",
+    [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
+        ("http://youtube.com/watch?v=dQw4w9WgXcQ&t=42s", PLAYER + "dQw4w9WgXcQ"),
+        ("https://m.youtube.com/watch?app=m&v=dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
+        (" https://youtu.be/dQw4-9W_XcQ?si=x ", PLAYER + "dQw4-9W_XcQ"),
+        ("https://www.youtube.com/shorts/dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
+        ("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ", PLAYER + "dQw4w9WgXcQ"),
+        (
+            "https://cdn.example.com/a/Trailer.MP4?k=1",
+            "https://cdn.example.com/a/Trailer.MP4?k=1",
+        ),
+        # A button for any of these could only fail.
+        ("https://www.youtube.com/watch?v=", ""),
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQtoolong", ""),
+        ("https://www.youtube.com/user/studio", ""),
+        ("https://notyoutube.com/watch?v=dQw4w9WgXcQ", ""),
+        ("https://vimeo.com/123456", ""),
+        ("plugin://plugin.video.kofin/?mode=delete&id=1", ""),
+        ("smb://nas/trailer.mp4", ""),
+        ("https://[broken", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_a_trailer_is_an_address_kodi_can_play_or_none(url, plays):
+    assert listitems.trailer_url({"RemoteTrailers": [{"Url": url}]}) == plays
+
+
+def test_the_first_trailer_that_plays_is_the_one():
+    item = {
+        "RemoteTrailers": [
+            {"Url": "https://www.youtube.com/watch?v="},
+            None,
+            {"Url": "https://youtu.be/dQw4w9WgXcQ"},
+            {"Url": "https://youtu.be/aaaaaaaaaaa"},
+        ]
+    }
+    assert listitems.trailer_url(item) == PLAYER + "dQw4w9WgXcQ"
+    assert listitems.trailer_url({"RemoteTrailers": None}) == ""
+    assert listitems.trailer_url({}) == ""
+
+
+@pytest.mark.parametrize("kind", ["Movie", "Series"])
+def test_a_listing_row_carries_its_trailer(monkeypatch, kind):
+    from unittest.mock import Mock
+
+    tag = Mock()
+    monkeypatch.setattr("xbmcgui.ListItem.getVideoInfoTag", lambda self: tag)
+    item = {"Id": "a", "Type": kind, "Name": "A"}
+    listitems.build(item, SERVER)
+    tag.setTrailer.assert_not_called()
+    item["RemoteTrailers"] = [{"Url": "https://youtu.be/dQw4w9WgXcQ"}]
+    listitems.build(item, SERVER)
+    tag.setTrailer.assert_called_once_with(PLAYER + "dQw4w9WgXcQ")
+
+
 def test_build_stamps_the_items_own_resume_point_by_default(recorded):
     listitems.build(EPISODE, SERVER)
     assert recorded[-1].tag.resume_calls == [(300.0, 600.0)]
