@@ -291,6 +291,17 @@ def test_claim_and_report_lifecycle(monkeypatch):
     assert state.get_playing_id() == ""
 
 
+def test_the_version_playing_is_told_for_as_long_as_it_plays(monkeypatch):
+    """The next entry of Kodi's queue is resolved before the end of this one
+    is called back, and follows it (plugin/play.queue_step)."""
+    player, _api = make_player(monkeypatch)
+    queue_item(MediaSourceName="2160p")
+    player.onPlayBackStarted()
+    assert state.playing_version() == "2160p"
+    player.onPlayBackEnded()
+    assert state.playing_version() == ""
+
+
 def test_a_live_play_names_its_live_stream_in_every_report(monkeypatch):
     """Jellyfin closes a live stream, and frees its tuner, at stop or when the
     session ends only when a report names it."""
