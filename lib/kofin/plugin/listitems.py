@@ -138,12 +138,13 @@ def trailer_url(item: JsonDict) -> str:
             continue
         host = (parts.hostname or "").lower()
         if any(host == name or host.endswith("." + name) for name in YOUTUBE_HOSTS):
-            video = YOUTUBE_ID.search(url)
+            # A host is the same in any case, and a video's id is not.
+            video = YOUTUBE_ID.search("%s%s?%s" % (host, parts.path, parts.query))
             if video:
                 return "plugin://plugin.video.youtube/play/?video_id=%s" % video.group(
                     1
                 )
-        elif parts.path.lower().endswith(MEDIA_SUFFIXES):
+        elif host and parts.path.lower().endswith(MEDIA_SUFFIXES):
             return url.strip()
     return ""
 
