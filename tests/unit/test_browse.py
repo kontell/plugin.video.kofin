@@ -1478,7 +1478,38 @@ def test_a_playlist_lists_its_entries_in_its_own_order(monkeypatch, directory):
     assert _listed_ids(directory) == ["s2", "s1", "s3", "s2"]
     assert directory["content"] == "songs"
     assert directory["succeeded"] is True
-    assert [(page[0], page[3]) for page in api.pages] == [("pl1", browse.BROWSE_FIELDS)]
+    assert [(page[0], page[3]) for page in api.pages] == [
+        ("pl1", browse.BROWSE_FIELDS_VIDEO)
+    ]
+
+
+@pytest.mark.parametrize("container", ["playlist", "boxset", "folder"])
+def test_a_film_opened_from_a_container_has_its_trailer(
+    monkeypatch, directory, container
+):
+    """It is the film its library lists, with the same buttons."""
+    asked = []
+
+    def answer(fields):
+        asked.append(fields.split(","))
+        film = {"Id": "m1", "Name": "Film", "Type": "Movie"}
+        return {"Items": [film], "TotalRecordCount": 1}
+
+    class Server:
+        server = "http://server:8096"
+
+        def items(self, params):
+            return answer(params["Fields"])
+
+        def playlist_items(self, playlist_id, start_index=0, limit=100, fields=""):
+            return answer(fields)
+
+    monkeypatch.setattr(browse, "_api", Server)
+
+    browse.browse(Request("plugin://x", 1, {"type": container, "folder": "c1"}))
+
+    assert _listed_ids(directory) == ["m1"]
+    assert asked and all("RemoteTrailers" in fields for fields in asked)
 
 
 def test_a_playlist_longer_than_a_page_is_listed_whole(monkeypatch, directory):
