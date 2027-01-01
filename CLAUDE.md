@@ -300,9 +300,9 @@ What remains is kofin's own:
   (`patch.Applier.confirm`). Empty dates, an episode's art, an unplayed song's date and a year
   of eight digits each failed every pass until its own rule was written, and a pass that never
   completes compares the whole library on every retry. When the retry reads the same value back
-  for the same payload, the row is acknowledged with field and value on record (`refused`) and
-  one warning; each later compare sends the field again and settles at once if it reads the same
-  once more. A value that moved was written by something else, and is no refusal. The warning means a
+  for the same payload, the row is acknowledged with what was sent and what came back on record
+  (`refused`) and one warning; each later compare sends the field again and settles at once if
+  both are the same once more, and another value gets a retry of its own. A value that moved was written by something else, and is no refusal. The warning means a
   serializer rule is missing. Play state and the ids are never settled without (`ESSENTIAL`):
   an acknowledged play state the row does not hold reads as the viewer's own edit on the next
   pass and goes to the server.
