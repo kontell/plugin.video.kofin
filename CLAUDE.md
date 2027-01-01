@@ -1295,9 +1295,9 @@ What remains is kofin's own:
     (`KodiUserData._relist`). A search that prompted for its term carries none: listing it again
     prompts again.
 - **`maxrating` on a browse link only ever takes rows away** (`plugin/rated.py`). Jellyfin's
-  `MaxOfficialRating` is no filter to put on a listing: it replaces the account's own parental
-  limit (`ItemsController`, 10.9 to 12), so a child limited to 7 would be listed what is rated
-  16; a rating the server does not know lifts every limit; and a title without a rating passes
+  `MaxOfficialRating` is no filter to put on a listing: up to 12.4 it replaces the account's own
+  parental limit (`ItemsController`; 13 only lets it lower that), so a child limited to 7 would
+  be listed what is rated 16; a rating the server does not know lifts every limit; and a title without a rating passes
   it. So it names titles, and the rows are fetched by id without it, under the account's own
   limit. The unrated are the ones that pass an impossible *minimum*: `HasParentalRating=false`
   is ignored for an account that blocks unrated items, and a maximum below zero is read as its

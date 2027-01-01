@@ -7,11 +7,11 @@ Jellyfin's ``MaxOfficialRating`` does not limit a listing by itself:
   are taken out.
 * A rating the server does not know is no maximum at all. Asked for with
   ``HasParentalRating=false``, which any maximum overrules, such a listing is
-  of unrated titles alone. An account that blocks those is the exception: it
-  is listed all it may see.
-* It takes the place of the account's own parental limit. So it only names
-  titles here, and they are fetched without it: nobody is shown more than
-  any other listing would show them.
+  of unrated titles alone. An account with restrictions of its own is the
+  exception, and may be listed all it may see.
+* Up to 12.4 it takes the place of the account's own parental limit. So it
+  only names titles here, and they are fetched without it: nobody is shown
+  more than any other listing would show them.
 """
 
 import re

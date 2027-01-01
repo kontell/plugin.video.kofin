@@ -60,7 +60,7 @@ plugin://plugin.video.kofin/?mode=browse&type=movies&folder=genres&maxrating=12
 The listing holds the titles rated that high or lower, on top of what the folder selects, and the folders in it open with the same limit. A 25-row listing fills up with the next titles that qualify; only Next up does not, and lists those of its 25 that do.
 
 - Titles without a rating are left out, and so is music, which has none. A collection counts by the rating the server gives it, the lowest of its films.
-- A rating the server does not know lists nothing. For a user whose unrated titles are blocked it lists all that user may see, so check the spelling.
+- A rating the server does not know lists nothing. A user with parental restrictions may be listed everything they may see instead, so check the spelling.
 - It is a filter for browsing, not a lock. To keep somebody from titles, give them a Jellyfin user with a parental limit: `maxrating` never shows that user more than the limit allows.
 
 ## Other listings

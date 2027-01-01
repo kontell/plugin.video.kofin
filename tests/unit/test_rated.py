@@ -20,20 +20,25 @@ def score(rating):
 
 class Jellyfin:
     """``titles`` are (id, rating) in listing order. ``own`` is the account's
-    parental limit and ``blocks`` its "block items with no rating"."""
+    parental limit and ``blocks`` its "block items with no rating". A server
+    that ``tightens`` (13 on) lets a maximum lower the account's limit, and
+    one up to 12.4 puts it in the limit's place."""
 
     server = "http://s:8096"
 
-    def __init__(self, titles, own=None, blocks=False):
+    def __init__(self, titles, own=None, blocks=False, tightens=False):
         self.titles, self.own, self.blocks = titles, own, blocks
+        self.tightens = tightens
         self.asked = []
 
     def _passes(self, rating, params):
         value = score(rating)
-        # A maximum takes the place of the account's own, known or not.
         most, least = self.own, None
         if "MaxOfficialRating" in params:
             most = score(params["MaxOfficialRating"])
+            if self.tightens:
+                limits = [v for v in (most, self.own) if v is not None]
+                most = min(limits) if limits else None
         if "MinOfficialRating" in params:
             least = score(params["MinOfficialRating"])
         within = value is None or (
@@ -116,28 +121,32 @@ def test_a_rating_the_server_does_not_know_lists_nothing():
     assert rated.rows(Jellyfin(LIBRARY), [{"Id": title(9)}], "nonsense") == []
 
 
+@pytest.mark.parametrize("tightens", [False, True])
 @pytest.mark.parametrize("limit", [None, 2])
-def test_the_accounts_own_limit_is_never_lifted(limit):
-    """Jellyfin puts the one asked for in its place."""
+def test_the_accounts_own_limit_is_never_lifted(limit, tightens):
     query = dict(ALL, Limit=limit) if limit else ALL
-    child = Jellyfin(LIBRARY, own=7)
+    child = Jellyfin(LIBRARY, own=7, tightens=tightens)
     assert names(rated.items(child, query, "18")) == [8, 4]
-    assert names(rated.items(child, query, "nonsense")) == []
     listed = [{"Id": title(8)}, {"Id": title(4)}]
     assert rated.rows(child, listed, "18") == listed
 
 
-def test_an_account_that_blocks_unrated_titles_has_its_listing():
+@pytest.mark.parametrize("tightens", [False, True])
+def test_an_account_that_blocks_unrated_titles_has_its_listing(tightens):
     """Such an account is answered every rated title where others are
     answered the unrated ones."""
-    account = Jellyfin(LIBRARY, blocks=True)
+    account = Jellyfin(LIBRARY, blocks=True, tightens=tightens)
     assert names(rated.items(account, ALL, "PG")) == [8, 6, 4]
 
 
-def test_an_unknown_rating_shows_such_an_account_no_more_than_it_may_see():
-    account = Jellyfin(LIBRARY, own=13, blocks=True)
-    assert names(rated.items(account, ALL, "nonsense")) == [8, 6, 4, 3]
-    assert names(account.items({})["Items"]) == [8, 6, 4, 3, 2]
+@pytest.mark.parametrize("tightens", [False, True])
+@pytest.mark.parametrize("own, blocks", [(13, True), (13, False), (None, True)])
+def test_an_unknown_rating_shows_a_restricted_account_no_more_than_it_may_see(
+    own, blocks, tightens
+):
+    account = Jellyfin(LIBRARY, own, blocks, tightens)
+    may_see = names(account.items({})["Items"])
+    assert set(names(rated.items(account, ALL, "nonsense"))) <= set(may_see)
 
 
 def test_a_node_of_so_many_finds_them_past_the_titles_it_passes_over():
