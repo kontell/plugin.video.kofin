@@ -162,6 +162,11 @@ def collection_kinds(view: dict[str, Any]) -> tuple[str, ...]:
 # How long after its last page what a failed listing brought is kept for the
 # next try.
 LISTING_KEPT = 1800.0
+# Rows a request asks the ids of. Without a field, a movie or an episode costs
+# the server a hundredth of what it does as the sync lists it, a song a fifth.
+IDS_CHECKED = 1000
+# Asked for with a row, nothing but that it is there.
+BARE = {"Fields": "", "EnableImages": False, "EnableUserData": False}
 
 
 class ListingStopped(JellyfinError):
@@ -173,7 +178,7 @@ class ListingStopped(JellyfinError):
 class Listing:
     """What the listing of one kind in one library has brought so far.
 
-    One that failed keeps it, and the next try goes on from its last row
+    One that failed keeps it, and the next try goes on from there
     (``fetch_kind``); ``started`` is the server's clock before its first page,
     which the change feed is read from however late the rest arrived.
     """
@@ -314,19 +319,17 @@ def fetch_kind(
     as long as its place in the listing says, or the enumeration fails as a
     whole. ``pause`` waits out a rest and answers True to stop.
 
-    A ``listing`` an earlier try left unfinished is gone on with from its last
-    row, which has to be there still and the total the same: an item deleted
-    while another was added leaves the total alone and moves every row after
-    it. Either having moved, the listing starts again.
+    A ``listing`` an earlier try left unfinished is gone on with if it still
+    stands (``_stands``), and starts again otherwise.
     """
     if listing is None:
         listing = Listing(0)
-    held, moved = len(listing.rows), False
-    start = max(0, held - 1)
     if pace is None:
         pace = Pace(bounds_of(kind), WIDEST if api_factory is not None else 1)
 
-    def ask(client: "Api", page: Page) -> tuple[int, int, list[dict[str, Any]]]:
+    def ask(
+        client: "Api", page: Page, more: Optional[dict[str, Any]] = None
+    ) -> tuple[int, int, list[dict[str, Any]]]:
         if abort():
             raise InterruptedError("enumeration stopped")
         params = {
@@ -339,6 +342,7 @@ def fetch_kind(
             "EnableTotalRecordCount": True,
         }
         params.update(extra or {})
+        params.update(more or {})
         body = client.items(params, paced=True)
         count = body.get("TotalRecordCount")
         rows = body.get("Items")
@@ -347,24 +351,23 @@ def fetch_kind(
         return len(rows), count, rows
 
     try:
+        if listing.rows and not _stands(listing, functools.partial(ask, api)):
+            LOG.debug("the %s listing moved: from the start again", kind)
+            listing.clear()
+        held = len(listing.rows)
+        if held and on_page is not None:
+            on_page(held, listing.total)
         with Pagers(ask, api, kind, api_factory) as pages:
-            for answer in walk(pages, pace, pause, start=start):
-                rows = answer.body
-                if answer.page.start == start:
-                    if held and not _goes_on(listing, answer):
-                        LOG.debug("the %s listing moved: from the start again", kind)
-                        listing.clear()
-                        moved = True
-                        break
+            total = listing.total if held else None
+            for answer in walk(pages, pace, pause, total, start=held):
+                if answer.page.start == 0:
                     listing.total = answer.total or 0
-                    # The row held already, which the page began with.
-                    rows = rows[1:] if held else rows
                 elif answer.total != listing.total:
                     raise ValueError("%s listing changed during enumeration" % kind)
                 left = listing.total - answer.page.start
                 if answer.items != min(answer.page.limit, left):
                     raise ValueError("short %s page" % kind)
-                for item in rows:
+                for item in answer.body:
                     if (
                         not isinstance(item, dict)
                         or not item.get("Id")
@@ -379,19 +382,6 @@ def fetch_kind(
                 listing.moved = time.time()
                 if on_page is not None:
                     on_page(len(listing.rows), listing.total)
-        if moved:
-            return fetch_kind(
-                api,
-                library,
-                kind,
-                abort,
-                extra,
-                on_page,
-                api_factory,
-                pace,
-                pause,
-                listing,
-            )
         if kind == "Movie":
             attach_extras(api, listing.rows, abort)
     except ValueError:
@@ -406,15 +396,32 @@ def fetch_kind(
     return listing.rows
 
 
-def _goes_on(listing: Listing, answer: Answer) -> bool:
-    """Whether the page begins with the last row ``listing`` holds, in a
-    listing still as long."""
-    first = answer.body[0] if answer.body else None
-    return (
-        answer.total == listing.total
-        and isinstance(first, dict)
-        and first.get("Id") == listing.rows[-1]["Id"]
-    )
+def _stands(
+    listing: Listing,
+    ask: Callable[[Page, dict[str, Any]], tuple[int, int, list[dict[str, Any]]]],
+) -> bool:
+    """Whether the rows ``listing`` holds are the server's first still, of as
+    many in all.
+
+    A listing as long as it was, with nothing saved since it began, has
+    nothing new in it, and so has lost nothing either. Where something was
+    saved the rows are compared by their ids: one deleted while another was
+    added leaves the total alone, and the last row too if both sort before it.
+    """
+    _, total, _ = ask(Page(0, 1), BARE)
+    if total != listing.total:
+        return False
+    since = changefeed.unix_to_watermark(listing.started)
+    _, saved, _ = ask(Page(0, 1), dict(BARE, MinDateLastSaved=since))
+    if not saved:
+        return True
+    for start in range(0, len(listing.rows), IDS_CHECKED):
+        held = [row["Id"] for row in listing.rows[start : start + IDS_CHECKED]]
+        _, total, rows = ask(Page(start, len(held)), BARE)
+        ids = [row.get("Id") if isinstance(row, dict) else None for row in rows]
+        if total != listing.total or ids != held:
+            return False
+    return True
 
 
 def attach_extras(
@@ -1216,7 +1223,7 @@ class Library(threading.Thread):
         selected = self._selection()
         committed = [library for library in fetched if library in selected]
         if not committed and not (complete and boxsets):
-            self._listings.clear()
+            self._let_go(fetched)
             if complete:
                 # Complete with nothing to publish, and stamped as such:
                 # refresh lists the whole profile until it is.
@@ -1247,8 +1254,8 @@ class Library(threading.Thread):
             len(items) + len(boxsets),
             time.monotonic() - began,
         )
+        self._let_go(fetched)
         del items, fetched
-        self._listings.clear()
         memory.release()
         self.store.invalidate(invalidate)
         # Only what was listed and published: a selected library the server
@@ -1289,6 +1296,12 @@ class Library(threading.Thread):
         if time.time() - last > LISTING_KEPT:
             self._listings.clear()
         return self._listings.setdefault((library, kind), Listing(started))
+
+    def _let_go(self, libraries: Collection[str]) -> None:
+        """Forget what the listings of these brought. Another library's, left
+        by a try that failed, is still to be gone on with."""
+        for key in [key for key in self._listings if key[0] in libraries]:
+            del self._listings[key]
 
     def _rewind(self, started: int) -> None:
         """Have the change feed read again from ``started``, where a catch-up
@@ -1850,8 +1863,7 @@ class Library(threading.Thread):
         both spellings tombstone the same items and take every entry of
         either spelling off the whitelist."""
         for library in dict.fromkeys(i.replace("Mixed:", "") for i in libraries):
-            for key in [key for key in self._listings if key[0] == library]:
-                del self._listings[key]
+            self._let_go([library])
             self.store.publish([], library=library)
             state = private.get_sync()
             state["Whitelist"] = [
