@@ -1334,7 +1334,7 @@ def _list_items(
         entries = list(
             paged(
                 lambda start, limit: api.playlist_items(
-                    folder, start_index=start, limit=limit, fields=BROWSE_FIELDS
+                    folder, start_index=start, limit=limit, fields=BROWSE_FIELDS_VIDEO
                 ),
                 PLAYLIST_PAGE,
                 dedupe=False,
