@@ -1251,7 +1251,7 @@ def test_a_field_kodi_does_not_keep_fails_one_pass_and_settles(
         assert not warned
         backend.reconcile()
         assert not store.pending()
-        assert store.mapping("a").applied["refused"] == {"tagline": '""'}
+        assert store.mapping("a").applied["refused"] == {"tagline": '"" for "New"'}
         assert warned == [
             "Kodi does not keep the tagline sent for movie a; the row is left as it is"
         ]
@@ -1285,10 +1285,11 @@ def test_a_value_that_moves_between_two_tries_is_no_refusal(
     row = kodi.owned("Movie")["a"]
     for held in ("One", "Two"):
         row["tagline"] = held
-        with pytest.raises(RuntimeError, match='differs: tagline is "%s"' % held):
+        told = 'differs: tagline is "%s" for "New"' % held
+        with pytest.raises(RuntimeError, match=told):
             backend.reconcile()
     backend.reconcile()
-    assert store.mapping("a").applied["refused"] == {"tagline": '"Two"'}
+    assert store.mapping("a").applied["refused"] == {"tagline": '"Two" for "New"'}
     row["tagline"] = "Three"
     with pytest.raises(RuntimeError, match='differs: tagline is "Three"'):
         backend.reconcile(repair=True)
@@ -1317,6 +1318,24 @@ def test_a_new_payload_is_given_its_own_retry(store, backend, kodi, monkeypatch)
         store.publish([movie(Taglines=[tagline])], library=LIB)
         with pytest.raises(RuntimeError, match="readback differs: tagline"):
             backend.reconcile()
+
+
+def test_another_value_for_a_field_once_refused_is_given_its_own_retry(
+    store, backend, kodi, monkeypatch
+):
+    """Kodi reads back what it did for the last one, which it may have kept
+    for a reason of that one's own."""
+    store.publish([movie()], library=LIB)
+    backend.reconcile()
+    _never_keeps(kodi, monkeypatch, "VideoLibrary.SetMovieDetails", "tagline")
+    for tagline in ("One", "Two"):
+        store.publish([movie(Taglines=[tagline])], library=LIB)
+        with pytest.raises(RuntimeError, match='is "" for "%s"' % tagline):
+            backend.reconcile()
+        backend.reconcile()
+        assert not store.pending()
+        refused = store.mapping("a").applied["refused"]
+        assert refused == {"tagline": '"" for "%s"' % tagline}
 
 
 @pytest.mark.parametrize(
