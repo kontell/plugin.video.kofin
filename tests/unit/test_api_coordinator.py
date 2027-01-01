@@ -1401,6 +1401,22 @@ def test_a_server_that_caps_its_pages_is_asked_for_no_more(monkeypatch):
     assert sorted(log) == list(range(0, 40, 7))
 
 
+def test_a_cap_above_the_first_page_is_found_by_a_later_one(monkeypatch):
+    """Pages grow: the server hands out fifteen, and the first asks for ten."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.backends.api.pace import Bounds
+
+    def capped(start, reply):
+        reply["Items"] = reply["Items"][:15]
+        return reply
+
+    first, _, factory, log = paged(monkeypatch, 200, capped)
+    monkeypatch.setattr(library, "VIDEO", Bounds(10, 5, 40))
+    rows = fetch_kind(first, LIB, "Movie", api_factory=factory)
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(200)]
+    assert len(log) == len(set(log))
+
+
 def test_a_listing_of_one_page_needs_no_second_client(monkeypatch):
     first, workers, factory, log = paged(monkeypatch, 10)
     assert len(fetch_kind(first, LIB, "Movie", api_factory=factory)) == 10

@@ -1044,7 +1044,8 @@ What remains is kofin's own:
   page loses nothing; a song's page costs a hundred songs before its first, so those stay
   larger. What makes a listing complete does not move with any of it: every page reports the
   first page's total, is exactly as long as its place says and repeats no id, in listing order
-  and for one account, or the enumeration fails. A paced request (`Http.request(paced=True)`)
+  and for one account, or the enumeration fails. A page shorter than asked for is the server's
+  cap only while no page has brought more; after a longer one it is a page cut short. A paced request (`Http.request(paced=True)`)
   is replayed for a lost connection alone; every other GET keeps its replay after a read
   timeout, which is how a connection that died without a word is noticed.
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
