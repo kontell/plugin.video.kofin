@@ -1431,6 +1431,19 @@ def test_a_listing_of_one_page_needs_no_second_client(monkeypatch):
     assert not workers and log == [0]
 
 
+def test_a_listing_that_ends_early_proves_nothing(monkeypatch):
+    """What it does not name is removed, so the count is the last word."""
+    from kofin.sync.backends.api import library
+
+    server, _, _, _ = paged(monkeypatch, 40)
+    walk = library.walk
+    monkeypatch.setattr(
+        library, "walk", lambda *a, **k: (p for p in walk(*a, **k) if p.page.start < 30)
+    )
+    with pytest.raises(ValueError, match="incomplete Movie listing"):
+        fetch_kind(server, LIB, "Movie")
+
+
 def test_a_page_is_on_its_way_while_the_items_of_the_last_are_taken(monkeypatch):
     """One at a time as well: a slow device unpacks a page while the server
     makes the next."""

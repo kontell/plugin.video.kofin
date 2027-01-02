@@ -405,6 +405,8 @@ def fetch_kind(
                 listing.moved = time.time()
                 if on_page is not None:
                     on_page(len(listing.rows), listing.total)
+        if len(listing.rows) != listing.total:
+            raise ValueError("incomplete %s listing" % kind)
         if kind == "Movie":
             attach_extras(api, listing.rows, abort)
     except ValueError:

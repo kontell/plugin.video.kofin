@@ -2,9 +2,9 @@
 
 A page is sized to take about ``TARGET`` seconds, and pages are asked for
 side by side only while that lists more items a second. Jellyfin finishes a
-page whether or not anybody still waits for it, so one that went unanswered
-is never asked for again as it was: the listing rests while the server is at
-work on it, then asks for half, one page at a time.
+page whether or not anybody still waits for it, so after one that went
+unanswered the listing rests while the server is at work on it, then asks for
+half, down to the smallest page, one at a time.
 
 Pure: no Kodi imports, and no clock or thread of its own.
 """
@@ -25,6 +25,10 @@ TARGET = 5.0
 SLOW = 2.0
 # Pages in flight at most.
 WIDEST = 3
+# Pages asked for or waiting behind one that has not answered, for each in
+# flight. They wait as they came, rows and all, and a page that hangs would
+# have the whole listing do so.
+AHEAD = 2
 # How much faster a listing has to get for one more page in flight to stay:
 # pages that compete for the server cost it more for the same items.
 PAYS = 1.1
@@ -271,10 +275,12 @@ def walk(
     listing is to stop.
 
     A page is asked for as soon as any other has answered, before that one
-    is handed over, so that the server works while its items are taken.
+    is handed over, so that the server works while its items are taken. Behind
+    one that has not answered there are no more than ``AHEAD`` has it.
     """
-    # Pages to ask for again, all of them ahead of ``cursor``.
-    again: deque[Page] = deque()
+    # Pages to ask for again, in their order and all of them ahead of
+    # ``cursor``.
+    again: list[Page] = []
     # Pages that answered before one ahead of them in the listing.
     ready: dict[int, Answer] = {}
     cursor = handed = start
@@ -284,9 +290,16 @@ def walk(
         nonlocal cursor
         if total is None:
             return None if flying else Page(start, pace.size)
-        if again:
-            return again.popleft()
-        if cursor >= total:
+        # The first page that has not answered, and how many wait behind it.
+        gap, behind = handed, len(ready)
+        while gap in ready:
+            gap += ready[gap].page.limit
+            behind -= 1
+        full = flying + behind >= AHEAD * pace.width
+        # That page is asked for again however many wait for it.
+        if again and (not full or again[0].start == gap):
+            return again.pop(0)
+        if full or cursor >= total:
             return None
         page = Page(cursor, min(pace.size, total - cursor))
         cursor += page.limit
@@ -303,7 +316,8 @@ def walk(
             cursor = start + answer.items
         else:
             rest = Page(start + answer.items, held - answer.items)
-            again.extendleft(reversed(pace.cut(rest)))
+            again.extend(pace.cut(rest))
+            again.sort()
         return answer._replace(page=Page(start, answer.items))
 
     def take() -> Iterator[Answer]:
@@ -354,8 +368,9 @@ def walk(
             raise fatal
         rest = pace.setback(failed)
         if total is not None:
-            for answer in reversed(failed):
-                again.extendleft(reversed(pace.cut(answer.page)))
+            for answer in failed:
+                again.extend(pace.cut(answer.page))
+            again.sort()
         LOG.debug(
             "the server could not keep up (%s): %d page(s) asked for again in "
             "%.0f s, %d items at a time",
