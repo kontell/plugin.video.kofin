@@ -620,10 +620,7 @@ def details(
             mpaa=item.get("OfficialRating") or "",
             genre=item.get("Genres") or [],
             studio=[s["Name"] for s in item.get("Studios") or []],
-            trailer=next(
-                (t["Url"] for t in item.get("RemoteTrailers") or [] if t.get("Url")),
-                "",
-            ),
+            trailer=listitems.trailer_url(item),
         )
     if kind == "Movie":
         data.update(
@@ -1064,7 +1061,7 @@ def _streams(
 # acknowledgement made under the old one is compared again and not taken
 # on trust (inputs_token). A pass that finds a number other than the one
 # the last pass stamped compares every row (Native.reconcile).
-SERIALIZER = 7
+SERIALIZER = 8
 
 
 def inputs_token(

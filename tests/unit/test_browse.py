@@ -69,6 +69,23 @@ def test_node_query_fields_follow_boundedness():
     assert "MediaStreams" not in node_query("music", "favoritealbums", "v1")["Fields"]
 
 
+def test_every_listing_of_films_or_shows_asks_for_the_trailer(directory):
+    """Skins put up a Trailer button for a row that carries one. The files
+    beside a film are a lookup per item on the server, so none asks for
+    those."""
+    for media, nodes in (
+        ("movies", ("all", "unwatched", "favorites", "genre-g1", "recent", "random")),
+        ("tvshows", ("all", "favoriteshows", "genre-g1", "random")),
+    ):
+        for node in nodes:
+            fields = node_query(media, node, "v1")["Fields"].split(",")
+            assert "RemoteTrailers" in fields, (media, node)
+            assert "LocalTrailerCount" not in fields, (media, node)
+    assert "RemoteTrailers" in browse._search_query("movies", "dune")["Fields"]
+    for node in ("albums", "lastplayed", "genre-g1"):
+        assert "RemoteTrailers" not in node_query("music", node, "v1")["Fields"]
+
+
 def test_bounded_fields_carry_cast_only_on_request():
     """People costs the server time per row, so it rides only the bounded
     listings, and only with browseCast on (off by default)."""
@@ -1461,7 +1478,38 @@ def test_a_playlist_lists_its_entries_in_its_own_order(monkeypatch, directory):
     assert _listed_ids(directory) == ["s2", "s1", "s3", "s2"]
     assert directory["content"] == "songs"
     assert directory["succeeded"] is True
-    assert [(page[0], page[3]) for page in api.pages] == [("pl1", browse.BROWSE_FIELDS)]
+    assert [(page[0], page[3]) for page in api.pages] == [
+        ("pl1", browse.BROWSE_FIELDS_VIDEO)
+    ]
+
+
+@pytest.mark.parametrize("container", ["playlist", "boxset", "folder"])
+def test_a_film_opened_from_a_container_has_its_trailer(
+    monkeypatch, directory, container
+):
+    """It is the film its library lists, with the same buttons."""
+    asked = []
+
+    def answer(fields):
+        asked.append(fields.split(","))
+        film = {"Id": "m1", "Name": "Film", "Type": "Movie"}
+        return {"Items": [film], "TotalRecordCount": 1}
+
+    class Server:
+        server = "http://server:8096"
+
+        def items(self, params):
+            return answer(params["Fields"])
+
+        def playlist_items(self, playlist_id, start_index=0, limit=100, fields=""):
+            return answer(fields)
+
+    monkeypatch.setattr(browse, "_api", Server)
+
+    browse.browse(Request("plugin://x", 1, {"type": container, "folder": "c1"}))
+
+    assert _listed_ids(directory) == ["m1"]
+    assert asked and all("RemoteTrailers" in fields for fields in asked)
 
 
 def test_a_playlist_longer_than_a_page_is_listed_whole(monkeypatch, directory):

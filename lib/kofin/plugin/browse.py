@@ -34,10 +34,15 @@ BROWSE_FIELDS = (
     "ProviderIds,SortName"
 )
 
+# A video listing's: with the trailer a skin puts up a button for. The files
+# beside a film (LocalTrailerCount) are not asked for, since the server looks
+# each item's up by itself and takes twice as long over a library.
+BROWSE_FIELDS_VIDEO = BROWSE_FIELDS + ",RemoteTrailers"
+
 # MediaStreams is the field that prices a listing. Bounded listings keep it,
 # and whole-library nodes drop it and render without codec/resolution flags.
 # Music never asks: _fill_music never reads stream details.
-BROWSE_FIELDS_STREAMS = BROWSE_FIELDS + ",MediaStreams"
+BROWSE_FIELDS_STREAMS = BROWSE_FIELDS_VIDEO + ",MediaStreams"
 
 # How many rows a "recent" node shows. Also what makes those nodes bounded,
 # which is what earns them the fields above.
@@ -409,7 +414,7 @@ def node_query(media: str, node: str, view_id: str) -> Optional[JsonDict]:
     base: JsonDict = {
         "ParentId": view_id,
         "Recursive": True,
-        "Fields": BROWSE_FIELDS,
+        "Fields": BROWSE_FIELDS if media == "music" else BROWSE_FIELDS_VIDEO,
         "ImageTypeLimit": 1,
         "SortBy": "SortName",
         "SortOrder": "Ascending",
@@ -1156,7 +1161,7 @@ def _extras_node(request: Request, api: Api, view_id: str) -> None:
             "ParentId": view_id,
             "IncludeItemTypes": "Series",
             "Recursive": True,
-            "Fields": BROWSE_FIELDS + ",SpecialFeatureCount",
+            "Fields": BROWSE_FIELDS_VIDEO + ",SpecialFeatureCount",
             "SortBy": "SortName",
             "SortOrder": "Ascending",
         }
@@ -1329,7 +1334,7 @@ def _list_items(
         entries = list(
             paged(
                 lambda start, limit: api.playlist_items(
-                    folder, start_index=start, limit=limit, fields=BROWSE_FIELDS
+                    folder, start_index=start, limit=limit, fields=BROWSE_FIELDS_VIDEO
                 ),
                 PLAYLIST_PAGE,
                 dedupe=False,
@@ -1341,7 +1346,7 @@ def _list_items(
     # Generic container (boxset, folder, photo album, view children).
     parent = folder if folder != "children" else view_id
     result = api.items(
-        {"ParentId": parent, "Fields": BROWSE_FIELDS, "SortBy": "SortName"}
+        {"ParentId": parent, "Fields": BROWSE_FIELDS_VIDEO, "SortBy": "SortName"}
     )
     items = result.get("Items", [])
     content = "movies" if item_type == "boxset" else _guess_content(items)
