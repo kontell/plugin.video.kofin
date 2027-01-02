@@ -498,6 +498,21 @@ def test_a_page_that_hangs_by_itself_costs_its_own_time(
     assert listed(True) < listed(False) + 20
 
 
+def test_two_pages_that_hang_together_are_both_let_off():
+    """The first of them to answer is no news of the other."""
+    pacing = Pace(VIDEO)
+    pacing.width, pacing.size = 3, 50
+    for start, began, ended in (
+        (100, 1.0, 6.0),
+        (150, 1.1, 6.1),
+        (0, 0.0, 25.0),
+        (50, 0.1, 26.0),
+    ):
+        page = Page(start, 50)
+        pacing.answered(Answer(page, None, 50, 5000, None, began, ended))
+    assert (pacing.width, pacing.size) == (3, 50)
+
+
 class Fickle:
     """Pages that answer in any order, hang, fail and are cut at a cap."""
 
