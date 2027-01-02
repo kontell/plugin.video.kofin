@@ -1044,17 +1044,19 @@ What remains is kofin's own:
   (429, 502, 503) is given the seconds its `Retry-After` names, a minute at most; without one, or
   with a date, the rest doubles from five seconds. No more than two pages for each in flight are
   asked for or wait behind one that has not answered (`AHEAD`): they wait as they came, rows and
-  all, and behind a page that hung the whole listing did, 49 pages of it. The read budget stays the
-  transport's 30 s, because a stop waits for the page in flight. The cast is 70 to 87 % of a video
-  page's cost on the server and nothing shorter brings it, so a small page loses nothing; a song's
-  page costs a hundred songs before its first, so those stay larger. What makes a listing complete
-  does not move with any of it: every page reports the first page's total, is exactly as long as
-  its place says and repeats no id, in listing order and for one account, and the rows are as many
-  as the total in the end, or the enumeration fails. A page shorter than asked for is the server's
-  cap only while no page has brought more; after a longer one it is a page cut short. A paced
-  request (`Http.request(paced=True)`) is replayed for a lost connection alone; every other GET
-  keeps its replay after a read timeout, which is how a connection that died without a word is
-  noticed.
+  all, and behind a page that hung the whole listing did, 49 pages of it. A page of more than ten
+  seconds that two asked for after it overtook hung by itself and says nothing of the server
+  (`OVERTAKEN`): counted against it, one stalled connection had the rest of a listing asked for a
+  page at a time, 170 s for 26,770 songs where it takes 93 s. The read budget stays the transport's
+  30 s, because a stop waits for the page in flight. The cast is 70 to 87 % of a video page's cost
+  on the server and nothing shorter brings it, so a small page loses nothing; a song's page costs a
+  hundred songs before its first, so those stay larger. What makes a listing complete does not move
+  with any of it: every page reports the first page's total, is exactly as long as its place says
+  and repeats no id, in listing order and for one account, and the rows are as many as the total in
+  the end, or the enumeration fails. A page shorter than asked for is the server's cap only while
+  no page has brought more; after a longer one it is a page cut short. A paced request
+  (`Http.request(paced=True)`) is replayed for a lost connection alone; every other GET keeps its
+  replay after a read timeout, which is how a connection that died without a word is noticed.
 - **A listing that failed is gone on with, not started over** (`library.Listing`,
   `Library._listings`). What every kind of every library had brought is kept until all of it is
   published, or until a try that finds the last page any of them brought an hour old
