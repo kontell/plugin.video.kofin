@@ -159,6 +159,58 @@ def collection_kinds(view: dict[str, Any]) -> tuple[str, ...]:
     return KINDS_BY_COLLECTION.get(collection, ())
 
 
+# How long after its last page what a failed listing brought is kept for the
+# next try: well past the longest wait before one (RETRY_MAX).
+LISTING_KEPT = 3600.0
+# Asked for with a row that is held already: that it is there still, and its
+# user data, which the server sends unasked. Without its fields a row costs
+# the server a fraction, so a page holds more of them.
+BARE = {"Fields": "", "EnableImages": False}
+HELD = Bounds(250, 50, 1000)
+
+
+class ListingStopped(JellyfinError):
+    """The server stopped answering part way through a listing. The text says
+    how far it got."""
+
+
+class Listing:
+    """What the listing of one kind in one library has brought so far.
+
+    One that failed keeps it, and the next try goes on from there
+    (``fetch_kind``); ``started`` is the server's clock before its first page,
+    which the change feed is read from however late the rest arrived.
+    """
+
+    def __init__(self, started: int) -> None:
+        self.started = started
+        # The most rows it had at a failure.
+        self.reached = 0
+        self.clear()
+
+    def advanced(self) -> bool:
+        """Whether it has got further than at any failure before, asked at
+        each one."""
+        further = len(self.rows) > self.reached
+        self.reached = max(self.reached, len(self.rows))
+        return further
+
+    def clear(self) -> None:
+        # When its last page came, by a clock that runs while a device sleeps.
+        self.moved = time.time()
+        self.rows: list[dict[str, Any]] = []
+        # Where among them each id is.
+        self.seen: dict[str, int] = {}
+        self.total = 0
+
+    def renew(self, items: Iterable[dict[str, Any]]) -> None:
+        """Take the newer answer for the rows it holds."""
+        for item in items:
+            at = self.seen.get(item["Id"])
+            if at is not None:
+                self.rows[at] = item
+
+
 # One page of a listing from one client: the items it brought, the listing's
 # length where the answer says one, and the items themselves.
 AskPage = Callable[["Api", Page], tuple[int, Optional[int], list[dict[str, Any]]]]
@@ -270,6 +322,7 @@ def fetch_kind(
     api_factory: Optional[Callable[[], "Api"]] = None,
     pace: Optional[Pace] = None,
     pause: Callable[[float], bool] = _rest,
+    listing: Optional[Listing] = None,
 ) -> list[dict[str, Any]]:
     """Only a complete, stable, duplicate-free pagination can imply deletion.
 
@@ -281,13 +334,18 @@ def fetch_kind(
     listing order, every one reports the first page's total and is exactly
     as long as its place in the listing says, or the enumeration fails as a
     whole. ``pause`` waits out a rest and answers True to stop.
+
+    A ``listing`` an earlier try left unfinished is gone on with if it still
+    stands (``_stands``), and starts again otherwise.
     """
-    result: list[dict] = []
-    seen = set()
+    if listing is None:
+        listing = Listing(0)
     if pace is None:
         pace = Pace(bounds_of(kind), WIDEST if api_factory is not None else 1)
 
-    def ask(client: "Api", page: Page) -> tuple[int, int, list[dict[str, Any]]]:
+    def ask(
+        client: "Api", page: Page, more: Optional[dict[str, Any]] = None
+    ) -> tuple[int, int, list[dict[str, Any]]]:
         if abort():
             raise InterruptedError("enumeration stopped")
         params = {
@@ -300,6 +358,7 @@ def fetch_kind(
             "EnableTotalRecordCount": True,
         }
         params.update(extra or {})
+        params.update(more or {})
         body = client.items(params, paced=True)
         count = body.get("TotalRecordCount")
         rows = body.get("Items")
@@ -307,34 +366,83 @@ def fetch_kind(
             raise ValueError("incomplete %s page" % kind)
         return len(rows), count, rows
 
-    total: Optional[int] = None
-    with Pagers(ask, api, kind, api_factory) as pages:
-        for answer in walk(pages, pace, pause):
-            if total is None:
-                total = answer.total or 0
-            elif answer.total != total:
-                raise ValueError("%s listing changed during enumeration" % kind)
-            if answer.items != min(answer.page.limit, total - answer.page.start):
-                raise ValueError("short %s page" % kind)
-            for item in answer.body:
-                if (
-                    not isinstance(item, dict)
-                    or not item.get("Id")
-                    or item.get("Type") != kind
-                    or not item.get("Name")
-                    or item["Id"] in seen
-                    or (kind in ("Season", "Episode") and not item.get("SeriesId"))
-                ):
-                    raise ValueError("invalid or duplicate %s" % kind)
-                seen.add(item["Id"])
-                result.append(metadata.compact(item))
-            if on_page is not None:
-                on_page(len(result), total)
-    if len(result) != total:
-        raise ValueError("incomplete %s listing" % kind)
-    if kind == "Movie":
-        attach_extras(api, result, abort)
-    return result
+    def pagers(more: Optional[dict[str, Any]] = None) -> Pagers:
+        return Pagers(functools.partial(ask, more=more), api, kind, api_factory)
+
+    try:
+        if listing.rows:
+            check = Pace(HELD, WIDEST if api_factory is not None else 1)
+            with pagers(BARE) as pages:
+                stands = _stands(listing, pages, check, pause)
+            if not stands:
+                LOG.debug("the %s listing moved: from the start again", kind)
+                listing.clear()
+        held = len(listing.rows)
+        if held and on_page is not None:
+            on_page(held, listing.total)
+        with pagers() as pages:
+            total = listing.total if held else None
+            for answer in walk(pages, pace, pause, total, start=held):
+                if answer.page.start == 0:
+                    listing.total = answer.total or 0
+                elif answer.total != listing.total:
+                    raise ValueError("%s listing changed during enumeration" % kind)
+                left = listing.total - answer.page.start
+                if answer.items != min(answer.page.limit, left):
+                    raise ValueError("short %s page" % kind)
+                for item in answer.body:
+                    if (
+                        not isinstance(item, dict)
+                        or not item.get("Id")
+                        or item.get("Type") != kind
+                        or not item.get("Name")
+                        or item["Id"] in listing.seen
+                        or (kind in ("Season", "Episode") and not item.get("SeriesId"))
+                    ):
+                        raise ValueError("invalid or duplicate %s" % kind)
+                    listing.seen[item["Id"]] = len(listing.rows)
+                    listing.rows.append(metadata.compact(item))
+                listing.moved = time.time()
+                if on_page is not None:
+                    on_page(len(listing.rows), listing.total)
+        if len(listing.rows) != listing.total:
+            raise ValueError("incomplete %s listing" % kind)
+        if kind == "Movie":
+            attach_extras(api, listing.rows, abort)
+    except ValueError:
+        # It contradicts itself: nothing of it is to be gone on with.
+        listing.clear()
+        raise
+    except (ServerUnreachable, HttpError) as error:
+        raise ListingStopped(
+            "%s listing stopped at %d of %d: %s"
+            % (kind, len(listing.rows), listing.total, error)
+        ) from error
+    return listing.rows
+
+
+def _stands(
+    listing: Listing, pages: Pagers, pace: Pace, pause: Callable[[float], bool]
+) -> bool:
+    """Whether the rows ``listing`` holds are the server's first still, of as
+    many in all, going by their ids: one deleted while another was added
+    leaves the total alone, and the last row too if both sort before it. That
+    nothing was saved since does not tell either, because an account's rights
+    move what it is shown without a save.
+
+    The rows get the user data of now on the way. A play or a mark is no save,
+    and one made here since was published from a newer answer than theirs.
+    """
+    for answer in walk(pages, pace, pause, len(listing.rows)):
+        start, limit = answer.page
+        held = listing.rows[start : start + limit]
+        ids = [row.get("Id") if isinstance(row, dict) else None for row in answer.body]
+        if answer.total != listing.total or ids != [row["Id"] for row in held]:
+            return False
+        for row, now in zip(held, answer.body):
+            if "UserData" in now:
+                row["UserData"] = now["UserData"]
+    return True
 
 
 def attach_extras(
@@ -351,6 +459,9 @@ def attach_extras(
     ``provider.exists`` per file, would drop rows the server still has."""
     for item in items:
         if item.get("Type") != "Movie" or not item.get("SpecialFeatureCount"):
+            continue
+        if "SpecialFeatures" in item:
+            # Attached before the listing it is in was stopped.
             continue
         if abort():
             raise InterruptedError("enumeration stopped")
@@ -499,6 +610,9 @@ class Library(threading.Thread):
         self._subscription_etags: dict[str, str] = {}
         # Whether this tick's pass waited for its change to settle (apply).
         self._pass_settling = False
+        # What the listings under way have brought, by library and kind, until
+        # all of it is published (_full_sync).
+        self._listings: dict[tuple[str, str], Listing] = {}
         # When kofin last published to the catalogue, and when the work now
         # pending was first seen (PASS_SETTLE).
         self._published_at = 0.0
@@ -820,15 +934,26 @@ class Library(threading.Thread):
             set(settings.get_list("librarySelection"))
             - set(private.get_sync()["Whitelist"])
             - self._unsynced_tried
+            - self._named()
         )
         if unsynced and enumerated and watermark and not self._full_due:
             # Selected while no worker was running to hear the setting change.
             self._unsynced_tried.update(unsynced)
             self._catchup_due = time.monotonic() + 30
             self._bar().attend()
-            self.full_sync(unsynced)
-            return
-        if (
+            try:
+                late = self.full_sync(unsynced)
+            except InterruptedError:
+                raise
+            except Exception:
+                # Tried once here. From now on it is the command that change
+                # sends, which comes again until it is done.
+                self._queue.put(("SyncLibrary", {"Id": ",".join(unsynced)}, True))
+                raise
+            if not late:
+                return
+            self._catchup_due = 0.0
+        elif (
             self._full_due
             or not enumerated
             or not watermark
@@ -849,10 +974,9 @@ class Library(threading.Thread):
                 # half minute.
                 self._first_attended = True
                 self._bar().attend()
-            self.full_sync()
+            late = self.full_sync()
             self._full_due = False
-            self._catchup_due = time.monotonic() + CATCHUP_INTERVAL
-            return
+            self._catchup_due = 0.0 if late else time.monotonic() + CATCHUP_INTERVAL
         if time.monotonic() >= self._catchup_due:
             self._catchup_due = time.monotonic() + 30
             stale = self.stale_listings()
@@ -873,6 +997,18 @@ class Library(threading.Thread):
             self._catchup_due = (
                 0.0 if self._full_due else time.monotonic() + CATCHUP_INTERVAL
             )
+
+    def _named(self) -> set[str]:
+        """The libraries a queued command is to list, and to list again until
+        it has."""
+        with self._queue.mutex:
+            queued = list(self._queue.queue)
+        return {
+            library
+            for command, data, *_ in queued
+            if command == "SyncLibrary"
+            for library in data.get("Id", "").split(",")
+        }
 
     def stale_listings(self) -> list[str]:
         """The synced, selected libraries whose last published listing asked
@@ -1023,11 +1159,16 @@ class Library(threading.Thread):
             bar = self.progress = progress.Progress()
         return bar
 
-    def full_sync(self, libraries: Optional[Iterable[str]] = None) -> None:
-        """Enumerate the selected libraries (or the named ones) completely."""
+    def full_sync(self, libraries: Optional[Iterable[str]] = None) -> bool:
+        """Enumerate the selected libraries (or the named ones) completely.
+
+        True when some of it was listed by a try that failed: what changed on
+        the server since is the change feed's to bring, before a pass takes
+        the older rows to Kodi.
+        """
         bar = self._bar()
         try:
-            self._full_sync(libraries, bar)
+            late = self._full_sync(libraries, bar)
         finally:
             bar.close()
         # The pass that follows says when the update is done; a listing that
@@ -1037,10 +1178,11 @@ class Library(threading.Thread):
             self._status(xbmc.getLocalizedString(20177))
         else:
             self._status(settings.localized(30401))
+        return late
 
     def _full_sync(
         self, libraries: Optional[Iterable[str]], bar: progress.Progress
-    ) -> None:
+    ) -> bool:
         # Until the first page of the first kind arrives nothing is counted:
         # the libraries are asked for, the server's clock is read.
         bar.working(progress.PREPARING)
@@ -1072,6 +1214,7 @@ class Library(threading.Thread):
         # What the server's answers taught one kind's listing holds for the
         # next, songs and albums apart from video.
         paces = {bounds: Pace(bounds) for bounds in (VIDEO, MUSIC)}
+        began_listing, late = started, False
         fetched: dict[str, list[dict]] = {}
         for library in targets:
             rows: list[dict] = []
@@ -1079,6 +1222,8 @@ class Library(threading.Thread):
                 began = time.monotonic()
                 bar.asking(kind)
                 pace = paces[bounds_of(kind)]
+                listing = self._listing(library, kind, started)
+                late = late or bool(listing.rows)
                 found = fetch_kind(
                     self.api,
                     library,
@@ -1088,7 +1233,11 @@ class Library(threading.Thread):
                     api_factory=getattr(self, "api_factory", None),
                     pace=pace,
                     pause=self._stop_event.wait,
+                    listing=listing,
                 )
+                # A change made since the first page of any of them is the
+                # change feed's to bring, from then on.
+                began_listing = min(began_listing, listing.started)
                 LOG.debug(
                     "enumerated %d %s in %.1f s: %s",
                     len(found),
@@ -1124,14 +1273,15 @@ class Library(threading.Thread):
         selected = self._selection()
         committed = [library for library in fetched if library in selected]
         if not committed and not (complete and boxsets):
+            self._let_go(fetched)
             if complete:
                 # Complete with nothing to publish, and stamped as such:
                 # refresh lists the whole profile until it is.
                 self.store.set_watermark(
-                    watermark=changefeed.unix_to_watermark(started),
+                    watermark=changefeed.unix_to_watermark(began_listing),
                     enumerated=time.time(),
                 )
-            return
+            return late
         items: list[dict] = []
         membership: dict[str, str] = {}
         for library in committed:
@@ -1154,6 +1304,7 @@ class Library(threading.Thread):
             len(items) + len(boxsets),
             time.monotonic() - began,
         )
+        self._let_go(fetched)
         del items, fetched
         memory.release()
         self.store.invalidate(invalidate)
@@ -1162,9 +1313,12 @@ class Library(threading.Thread):
         self.store.remember_listing(committed, LISTING)
         if complete:
             self.store.set_watermark(
-                watermark=changefeed.unix_to_watermark(started), enumerated=time.time()
+                watermark=changefeed.unix_to_watermark(began_listing),
+                enumerated=time.time(),
             )
             self._repair = True
+        else:
+            self._rewind(began_listing)
         for library in committed:
             state = private.get_sync()
             if library not in state["Whitelist"]:
@@ -1185,6 +1339,27 @@ class Library(threading.Thread):
         self.publish_selection()
         # The playlists follow the catalogue they point into.
         self._playlists_due = True
+        return late
+
+    def _listing(self, library: str, kind: str, started: int) -> Listing:
+        """What an earlier try left of this listing, or a new one."""
+        last = max((held.moved for held in self._listings.values()), default=0.0)
+        if time.time() - last > LISTING_KEPT:
+            self._listings.clear()
+        return self._listings.setdefault((library, kind), Listing(started))
+
+    def _let_go(self, libraries: Collection[str]) -> None:
+        """Forget what the listings of these brought. Another library's, left
+        by a try that failed, is still to be gone on with."""
+        for key in [key for key in self._listings if key[0] in libraries]:
+            del self._listings[key]
+
+    def _rewind(self, started: int) -> None:
+        """Have the change feed read again from ``started``, where a catch-up
+        has read past it while the listing of a library waited."""
+        watermark, _ = self.store.watermark()
+        if watermark and changefeed.watermark_to_unix(watermark) > started:
+            self.store.set_watermark(watermark=changefeed.unix_to_watermark(started))
 
     @staticmethod
     def _selection() -> list[str]:
@@ -1643,6 +1818,10 @@ class Library(threading.Thread):
         (PASS_SETTLE): an event or an edit's re-read can be followed by the
         server's echo of it. A listing or a catch-up is an answer as of one
         moment, and nothing follows it.
+
+        A listing that waits for its next try was given its rows before this,
+        and has to end with these: a viewer's Refresh, say, brings what the
+        change feed after the listing cannot.
         """
         playing = self._playing()
         if playing:
@@ -1658,6 +1837,8 @@ class Library(threading.Thread):
                     item["UserData"] = known.get("UserData") or {}
                 break
         self.store.publish(items, **placement)
+        for listing in self._listings.values():
+            listing.renew(items)
         if settle:
             self._published_at = time.monotonic()
 
@@ -1739,6 +1920,7 @@ class Library(threading.Thread):
         both spellings tombstone the same items and take every entry of
         either spelling off the whitelist."""
         for library in dict.fromkeys(i.replace("Mixed:", "") for i in libraries):
+            self._let_go([library])
             self.store.publish([], library=library)
             state = private.get_sync()
             state["Whitelist"] = [
@@ -1860,7 +2042,8 @@ class Library(threading.Thread):
                 self._full_due = True
                 self._catchup_due = 0
                 return
-            self.full_sync([i for i in data.get("Id", "").split(",") if i])
+            if self.full_sync([i for i in data.get("Id", "").split(",") if i]):
+                self._catchup_due = 0
             return
         if command == "SyncPlaylists":
             playlist_id = (data or {}).get("Id") or ""
@@ -1930,7 +2113,10 @@ class Library(threading.Thread):
         only the first time (_log_failure reads ``_repeated``). Failures are
         told apart by signature, so two stages failing in turn (the outbox
         every tick, the catch-up when it is due) each keep their own count
-        and the tick waits for the longer."""
+        and the tick waits for the longer. Where a listing got further than
+        before, the server answers, and the counts start over."""
+        if any([listing.advanced() for listing in self._listings.values()]):
+            self._work_failures = {}
         signature = _signature(error)
         repeated = signature in self._work_failures
         delay = (

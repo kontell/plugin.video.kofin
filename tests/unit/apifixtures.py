@@ -455,6 +455,7 @@ def worker(store, server, selected, monkeypatch, feed=None):
     w._playlists_named = set()
     w._subscription_etags = {}
     w._pass_settling = False
+    w._listings = {}
     w.arrivals = announce.Arrivals()
     w._queue = queue.Queue()
     w._woken = threading.Event()

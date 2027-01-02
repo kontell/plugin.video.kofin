@@ -1264,6 +1264,10 @@ class PagedServer:
 
         self.rows = [movie("m%04d" % n) for n in range(count)]
         self.log = log if log is not None else []
+        # What was asked for without a field of it, and the most rows the
+        # server hands out at once.
+        self.bare = []
+        self.cap = None
         self.tamper = tamper
         self.lock = threading.Lock()
         self.flying = 0
@@ -1280,10 +1284,14 @@ class PagedServer:
         try:
             time.sleep(0.01)
             start, limit = params["StartIndex"], params["Limit"]
+            end = start + min(limit, self.cap or limit)
             reply = {
-                "Items": [dict(r) for r in self.rows[start : start + limit]],
+                "Items": [dict(r) for r in self.rows[start:end]],
                 "TotalRecordCount": len(self.rows),
             }
+            if params["Fields"] == "":
+                self.bare.append((start, limit))
+                return reply
             self.log.append(start)
             return self.tamper(start, reply) if self.tamper else reply
         finally:
@@ -1456,6 +1464,448 @@ def test_a_page_is_on_its_way_while_the_items_of_the_last_are_taken(monkeypatch)
     )
     assert len(rows) == 40 and seen == [2, 3, 4, 4]
     assert len(workers) == 1 and workers[0].widest == 1
+
+
+def _dropping(server, start):
+    """``server`` goes away once, at the first page that would hold row
+    ``start``."""
+    from kofin.core.http import ServerUnreachable
+
+    gone = []
+
+    def drop(at, reply):
+        if not gone and at <= start < at + len(reply["Items"]):
+            gone.append(at)
+            raise ServerUnreachable("GET /Items: no route")
+        return reply
+
+    server.tamper = drop
+
+
+def test_a_failed_listing_goes_on_from_where_it_stopped(monkeypatch):
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, log = paged(monkeypatch, 95)
+    _dropping(server, 55)
+    listing = Listing(1)
+    with pytest.raises(ListingStopped, match="Movie listing stopped at 50 of 95"):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    assert len(listing.rows) == 50
+    log.clear()
+    progress = []
+    rows = fetch_kind(
+        server,
+        LIB,
+        "Movie",
+        listing=listing,
+        on_page=lambda done, total: progress.append(done),
+    )
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(95)]
+    assert server.bare == [(0, 50)]
+    assert log == [50, 60, 70, 80, 90]
+    assert progress == [50, 60, 70, 80, 90, 95]
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_a_listing_of_a_row_or_two_is_gone_on_with(monkeypatch, rows):
+    from kofin.sync.backends.api.library import Listing
+
+    server, _, _, log = paged(monkeypatch, rows)
+    listing = Listing(1)
+    first = list(fetch_kind(server, LIB, "Movie", listing=listing))
+    log.clear()
+    assert fetch_kind(server, LIB, "Movie", listing=listing) == first
+    assert log == []
+
+
+@pytest.mark.parametrize(
+    "gone, added",
+    [
+        ([3], []),
+        ([3], [40]),
+        ([3], [40, 41]),
+        # Both ahead of the last row it holds, which stays where it was.
+        ([3], [5]),
+        ([0], [0]),
+        ([], [40]),
+    ],
+)
+def test_a_listing_that_moved_while_it_waited_starts_again(monkeypatch, gone, added):
+    """One deleted and one added leave the total alone, and the last row held
+    as well where both sort before it. An account's rights that changed do the
+    same, with nothing saved on the server."""
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, log = paged(monkeypatch, 40)
+    _dropping(server, 25)
+    listing = Listing(1)
+    with pytest.raises(ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    for at in gone:
+        del server.rows[at]
+    for at in added:
+        server.rows.insert(at, movie("new%d" % at))
+    log.clear()
+    rows = fetch_kind(server, LIB, "Movie", listing=listing)
+    assert [r["Id"] for r in rows] == [r["Id"] for r in server.rows]
+    assert log[0] == 0
+
+
+@pytest.mark.parametrize("side_by_side", [False, True])
+def test_a_listing_gone_on_with_has_the_user_data_of_now(monkeypatch, side_by_side):
+    """Played on another device, or here, while it waited: neither is a save
+    on the server, and the row it holds is older than what Kodi shows."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.backends.api.pace import Bounds
+
+    monkeypatch.setattr(library, "HELD", Bounds(15, 15, 15))
+    server, workers, factory, log = paged(monkeypatch, 60)
+    _dropping(server, 45)
+    listing = library.Listing(1)
+    with pytest.raises(library.ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    held = len(listing.rows)
+    for at in (2, 31, 50):
+        server.rows[at] = movie("m%04d" % at, UserData={"Played": True, "PlayCount": 1})
+    log.clear()
+
+    def another():
+        client = factory()
+        client.rows = server.rows
+        return client
+
+    rows = fetch_kind(
+        server,
+        LIB,
+        "Movie",
+        listing=listing,
+        api_factory=another if side_by_side else None,
+    )
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(60)]
+    assert [n for n, r in enumerate(rows) if r["UserData"]["Played"]] == [2, 31, 50]
+    asked = sorted(server.bare + [page for w in workers for page in w.bare])
+    assert asked == [(0, 15), (15, 15), (30, 10)]
+    assert sorted(log) == [40, 50] and held == 40
+
+
+def test_the_rows_held_are_checked_in_pages_the_server_hands_out(monkeypatch):
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, log = paged(monkeypatch, 40)
+    server.cap = 7
+    _dropping(server, 25)
+    listing = Listing(1)
+    with pytest.raises(ListingStopped, match="stopped at 21 of 40"):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    log.clear()
+    rows = fetch_kind(server, LIB, "Movie", listing=listing)
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(40)]
+    assert server.bare == [(0, 21), (7, 7), (14, 7)]
+    assert log[0] == 21
+
+
+def test_a_page_of_the_rows_held_cut_short_proves_nothing(monkeypatch):
+    """Rows nobody compared are not taken for rows that are there still."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.backends.api.pace import Bounds
+
+    monkeypatch.setattr(library, "HELD", Bounds(10, 10, 10))
+    server, _, _, log = paged(monkeypatch, 40)
+    _dropping(server, 35)
+    listing = library.Listing(1)
+    with pytest.raises(library.ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    real = server.items
+
+    def items(params, paced=False):
+        reply = real(params, paced=paced)
+        if params["Fields"] == "" and params["StartIndex"] == 10:
+            reply["Items"] = reply["Items"][:4]
+        return reply
+
+    server.items = items
+    log.clear()
+    assert len(fetch_kind(server, LIB, "Movie", listing=listing)) == 40
+    assert log[0] == 0
+
+
+def test_a_listing_that_contradicts_itself_is_not_gone_on_with(monkeypatch):
+    from kofin.sync.backends.api.library import Listing
+
+    def repeat(start, reply):
+        if start == 30:
+            reply["Items"][0]["Id"] = "m0001"
+        return reply
+
+    server, _, _, _ = paged(monkeypatch, 95, repeat)
+    listing = Listing(1)
+    with pytest.raises(ValueError):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    assert not listing.rows and not listing.seen
+
+
+def test_extras_attached_before_a_listing_stopped_are_not_asked_for_again(monkeypatch):
+    from kofin.core.http import ServerUnreachable
+    from kofin.sync.backends.api.library import Listing, ListingStopped
+
+    server, _, _, _ = paged(monkeypatch, 3)
+    for row in server.rows:
+        row["SpecialFeatureCount"] = 1
+    asked = []
+
+    def features(item_id):
+        asked.append(item_id)
+        if len(asked) == 2:
+            raise ServerUnreachable("no route")
+        return [{"Id": "x" + item_id, "Name": "Extra"}]
+
+    server.special_features = features
+    listing = Listing(1)
+    with pytest.raises(ListingStopped):
+        fetch_kind(server, LIB, "Movie", listing=listing)
+    rows = fetch_kind(server, LIB, "Movie", listing=listing)
+    assert asked == ["m0000", "m0001", "m0001", "m0002"]
+    assert all(len(row["SpecialFeatures"]) == 1 for row in rows)
+
+
+def _gone_at(server, library, kind):
+    """``server`` goes away once, when asked for ``kind`` in ``library``."""
+    from kofin.core.http import ServerUnreachable
+
+    asked, gone, real = [], [], server.items
+
+    def items(params, paced=False):
+        asked.append((params.get("ParentId"), params.get("IncludeItemTypes"), params))
+        if not gone and asked[-1][:2] == (library, kind):
+            gone.append(1)
+            raise ServerUnreachable("no route")
+        return real(params)
+
+    server.items = items
+    return asked
+
+
+def test_a_failed_enumeration_keeps_the_libraries_it_had_listed(store, monkeypatch):
+    """The next try asks for no row of them, and the change feed is read from
+    before the first of them."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.changefeed import unix_to_watermark
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(30)], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    clock = iter([1000, 5000])
+    monkeypatch.setattr(w, "_server_now", lambda: next(clock), raising=False)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    assert not store.records(pinned=False)
+    asked.clear()
+    w.full_sync()
+    movies = [p for lib, kind, p in asked if (lib, kind) == (LIB, "Movie")]
+    assert [(p["Fields"], p["Limit"]) for p in movies] == [("", 30)]
+    assert len(store.records(pinned=False)) == 30 + len(show_bundle())
+    assert store.watermark()[0] == unix_to_watermark(1000)
+    assert not w._listings
+
+
+def test_what_a_failed_enumeration_listed_is_let_go_after_an_hour(store, monkeypatch):
+    from kofin.sync.backends.api import library
+
+    # The next try comes while it is still there, however long it waits.
+    assert library.LISTING_KEPT >= 2 * library.RETRY_MAX
+    server = Server({LIB: [movie("m%d" % n) for n in range(30)], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    now = time.time()
+    monkeypatch.setattr(library.time, "time", lambda: now + library.LISTING_KEPT + 60)
+    asked.clear()
+    w.full_sync()
+    movies = [p for lib, kind, p in asked if (lib, kind) == (LIB, "Movie")]
+    assert movies[0]["StartIndex"] == 0
+
+
+@pytest.mark.parametrize("named", [LIB2, "unknown"])
+def test_a_listing_that_waits_outlasts_another_librarys(store, monkeypatch, named):
+    """One that failed is its library's alone to go on with or give up."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(30)], LIB2: show_bundle()})
+    _gone_at(server, LIB, "Movie")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    w._listings[(LIB, "Movie")] = kept = library.Listing(1)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync([LIB])
+    w.full_sync([named])
+    assert w._listings == {(LIB, "Movie"): kept}
+    w.full_sync([LIB])
+    assert not w._listings and len(store.records(library=LIB)) == 30
+
+
+def test_a_library_deselected_while_its_listing_waits_is_forgotten(store, monkeypatch):
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie("m%d" % n) for n in range(3)], LIB2: show_bundle()})
+    _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    w.publish_selection = lambda: None
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    assert {key[0] for key in w._listings} == {LIB, LIB2}
+    w.drop_libraries([LIB])
+    assert {key[0] for key in w._listings} == {LIB2}
+
+
+def test_one_library_listed_late_has_the_feed_read_again_from_its_first_page(
+    store, monkeypatch
+):
+    """A catch-up in between has read past a change to what was listed."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.changefeed import unix_to_watermark
+
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    store.set_watermark(watermark=unix_to_watermark(900), enumerated=1.0)
+    clock = iter([1000, 5000])
+    monkeypatch.setattr(w, "_server_now", lambda: next(clock), raising=False)
+    with pytest.raises(library.ListingStopped):
+        w.full_sync([LIB2])
+    store.set_watermark(watermark=unix_to_watermark(4000))
+    w.full_sync([LIB2])
+    assert store.watermark()[0] == unix_to_watermark(1000)
+
+
+def test_a_listing_that_got_further_has_the_waits_start_over(store, monkeypatch):
+    """A command's failure reads the same however far its listing got, and
+    the outbox may have failed for as long as the server was away. One that
+    got no further than a try before it waits on."""
+    from kofin.sync.backends.api import library
+
+    w = worker(store, Server({LIB: [movie()]}), [LIB], monkeypatch)
+    w._listings[(LIB, "Movie")] = listing = library.Listing(1)
+
+    def wait_after(rows):
+        listing.rows = [{}] * rows
+        w._note_work_failure(RuntimeError("API video commands remain pending"))
+        return w._work_delay
+
+    for _ in range(4):
+        w._note_work_failure(OSError("outbox"))
+    assert [wait_after(n) for n in (0, 25, 25, 25, 10, 26)] == [40, 5, 10, 20, 40, 5]
+
+
+@pytest.mark.parametrize("command", ["RefreshItems", "changed"])
+def test_a_newer_answer_takes_the_place_of_the_row_a_listing_holds(
+    store, monkeypatch, command
+):
+    """Published while the listing waited, by a viewer's Refresh of what the
+    server corrected without a word or by an event: the row it was given
+    before that would undo it, and no catch-up need bring it back."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie(), movie("b")], LIB2: show_bundle()})
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    w.full_sync()
+    _gone_at(server, LIB2, "Episode")
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    server.libraries[LIB][1]["Overview"] = "Corrected"
+    w.command(command, {"Id": "b"} if command == "RefreshItems" else ["b"])
+    assert store.item("b")["Overview"] == "Corrected"
+    w.full_sync()
+    assert store.item("b")["Overview"] == "Corrected"
+    assert store.item("a")["Overview"] == "Original"
+
+
+@pytest.mark.parametrize("failed", [True, False])
+@pytest.mark.parametrize("named", [True, False])
+def test_the_change_feed_follows_a_listing_gone_on_with_at_once(
+    store, monkeypatch, failed, named
+):
+    """An edit made while the server was out of reach: nothing brought it, and
+    the row held is from before."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    _whitelist(monkeypatch)
+    caught_up = []
+    w.catch_up = lambda: caught_up.append(len(store.records(pinned=False)))
+    if named:
+        store.set_watermark(watermark="2026-01-01T00:00:00Z", enumerated=time.time())
+
+    def tick():
+        w._full_due = not named
+        w._catchup_due = time.monotonic() + 999 if named else 0.0
+        if named:
+            w.command("SyncLibrary", {"Id": "%s,%s" % (LIB, LIB2)})
+        w.refresh()
+
+    if failed:
+        _gone_at(server, LIB2, "Episode")
+        with pytest.raises(library.ListingStopped):
+            tick()
+        assert not caught_up and not store.records(pinned=False)
+    tick()
+    everything = 1 + len(show_bundle())
+    assert len(store.records(pinned=False)) == everything
+    assert caught_up == ([everything] if failed else [])
+
+
+def test_a_library_selected_while_no_worker_ran_is_listed_until_it_is_there(
+    store, monkeypatch
+):
+    """A listing that stops is gone on with in the next tick, as the command
+    that the setting change would have sent, and the catch-up still runs."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    _whitelist(monkeypatch, LIB)
+    caught_up = []
+    w.catch_up = lambda: caught_up.append(True)
+    store.set_watermark(watermark="2026-01-01T00:00:00Z", enumerated=time.time())
+    with pytest.raises(library.ListingStopped):
+        w.refresh()
+    w._catchup_due = 0.0
+    w.refresh()
+    assert caught_up and not store.records(library=LIB2)
+    asked.clear()
+    w.commands()
+    assert len(store.records(library=LIB2)) == len(show_bundle())
+    # What it had listed before it stopped is only looked at again.
+    shows = [params for _, kind, params in asked if kind == "Series"]
+    assert [params["Fields"] for params in shows] == [""]
+    assert w._queue.empty()
+
+
+def test_a_library_a_command_is_to_list_is_left_to_it(store, monkeypatch):
+    """Chosen in the settings, it is in the selection and not synced while
+    its command waits for the next try. Taken for one nobody heard of, it was
+    asked for again at once, and listed twice when the server was back."""
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    _whitelist(monkeypatch, LIB)
+    w.catch_up = lambda: None
+    store.set_watermark(watermark="2026-01-01T00:00:00Z", enumerated=time.time())
+    w.enqueue_command("SyncLibrary", {"Id": LIB2})
+    w.refresh()
+    assert not asked
+    with pytest.raises(RuntimeError, match="commands remain pending"):
+        w.commands()
+    asked.clear()
+    w._catchup_due = 0.0
+    w.refresh()
+    assert not asked and w._queue.qsize() == 1
+    w.commands()
+    w.refresh()
+    assert len(store.records(library=LIB2)) == len(show_bundle())
+    assert len([kind for _, kind, _ in asked if kind == "Episode"]) == 1
+    assert w._queue.empty()
 
 
 def _whitelist(monkeypatch, *libraries):

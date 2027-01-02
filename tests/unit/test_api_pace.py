@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from kofin.core.http import HttpError, TimedOut, Unauthorized
+from kofin.core.http import HttpError, ServerUnreachable, TimedOut, Unauthorized
 from kofin.sync.backends.api import pace
 from kofin.sync.backends.api.pace import IDS, MUSIC, VIDEO, Answer, Pace, Page, walk
 
@@ -323,6 +323,30 @@ def test_any_other_failure_ends_the_listing_at_once():
     assert not server.rests and len(server.asked) == 2
 
 
+def test_what_answered_beside_the_page_that_ended_a_listing_is_handed_over():
+    """The listing goes on from there; a page after the gap is no use to it."""
+
+    class LastFirst(Scripted):
+        """The page that fails is answered ahead of those asked for before."""
+
+        def answer(self):
+            self.flying.sort(key=lambda asked: asked[0].start != 75)
+            return super().answer()
+
+    server = LastFirst(
+        200,
+        lambda page, nth: ServerUnreachable("no route") if page.start == 75 else None,
+    )
+    pacing = Pace(VIDEO._replace(most=25), widest=4)
+    pacing.width = 4
+    handed = []
+    with pytest.raises(ServerUnreachable):
+        for answer in walk(server, pacing, server.rest):
+            handed.append(answer.page.start)
+    assert [page.start for page in server.asked] == [0, 25, 50, 75, 100]
+    assert handed == [0, 25, 50]
+
+
 def test_a_stop_during_a_rest_asks_for_nothing_more():
     server = Scripted(100, lambda page, nth: TimedOut("no answer"))
     with pytest.raises(InterruptedError):
@@ -390,6 +414,27 @@ def test_a_page_is_asked_for_as_soon_as_another_answers():
     first = ["asked 0", "asked 25", "asked 50", "asked 75", "took 0"]
     assert server.events[:5] == first
     assert server.events[5:9] == ["asked 100", "took 25", "asked 125", "took 50"]
+
+
+def test_a_listing_gone_on_with_begins_where_it_is_told():
+    server = Scripted(100)
+    handed = [
+        (answer.page.start, answer.items)
+        for answer in walk(server, Pace(VIDEO), server.rest, start=60)
+    ]
+    assert handed == [(60, 25), (85, 15)]
+    capped = Scripted(100, most=7)
+    handed = [
+        (answer.page.start, answer.items)
+        for answer in walk(capped, Pace(VIDEO), capped.rest, start=80)
+    ]
+    assert handed == [(80, 7), (87, 7), (94, 6)]
+    late = Scripted(300, most=40, took=1.0)
+    at = 110
+    for answer in walk(late, Pace(VIDEO), late.rest, start=at):
+        assert answer.page.start == at
+        at += answer.items
+    assert at == 300
 
 
 @pytest.mark.parametrize("seconds", [29.0, 60.0])
@@ -522,6 +567,26 @@ def test_whatever_the_server_does_a_listing_is_whole_or_fails(bounds):
         assert server.held <= pace.AHEAD * pace.WIDEST, seed
         whole += 1
     assert whole > 300
+
+
+@pytest.mark.parametrize("bounds", [VIDEO, MUSIC])
+def test_a_listing_gone_on_with_is_whole_or_fails_too(bounds):
+    for seed in range(300):
+        server = Fickle(seed)
+        at = begun = server.dice.randrange(server.total + 1)
+        try:
+            pages = walk(server, Pace(bounds), server.rest, server.total, start=begun)
+            for answer in pages:
+                start, limit = answer.page
+                assert start == at, seed
+                assert answer.items == min(limit, server.total - start), seed
+                at += answer.items
+                server.taken += 1
+        except (TimedOut, HttpError):
+            assert server.trouble, seed
+            continue
+        assert at == server.total, seed
+        assert server.held <= pace.AHEAD * pace.WIDEST, seed
 
 
 def test_a_listing_of_known_length_asks_for_no_more_than_it():

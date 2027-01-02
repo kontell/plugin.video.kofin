@@ -109,7 +109,8 @@
     <news>v1.0.4
 - Movies and music videos whose year is sent as a full date no longer keep the library updating over and over.
 - One item Kodi cannot store as sent no longer holds up the rest of a library update.
-- Syncing works with slow Jellyfin servers, and asks less of a busy one.</news>
+- Syncing works with slow Jellyfin servers, and asks less of a busy one.
+- A library update that is interrupted carries on where it stopped.</news>
     <assets>
       <icon>resources/media/icon.png</icon>
       <fanart>resources/media/fanart.jpeg</fanart>

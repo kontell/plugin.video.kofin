@@ -271,8 +271,10 @@ def walk(
     pace: Pace,
     pause: Callable[[float], bool],
     total: Optional[int] = None,
+    start: int = 0,
 ) -> Iterator[Answer]:
-    """Every page of a listing, in its order, asked for as ``pace`` has it.
+    """Every page of a listing from ``start``, in its order, asked for as
+    ``pace`` has it.
 
     A listing without a ``total`` has its first page asked for alone, whose
     answer says how long it is. Where a page brings fewer items than both it
@@ -291,12 +293,13 @@ def walk(
     again: list[Page] = []
     # Pages that answered before one ahead of them in the listing.
     ready: dict[int, Answer] = {}
-    cursor = handed = flying = 0
+    cursor = handed = start
+    flying = 0
 
     def following() -> Optional[Page]:
         nonlocal cursor
         if total is None:
-            return None if flying else Page(0, pace.size)
+            return None if flying else Page(start, pace.size)
         # The first page that has not answered, and how many wait behind it.
         gap, behind = handed, len(ready)
         while gap in ready:
@@ -351,7 +354,7 @@ def walk(
         if answer.error is None:
             if total is None:
                 total = answer.total or 0
-                cursor = answer.page.limit
+                cursor = start + answer.page.limit
             answer = capped(answer)
             ready[answer.page.start] = answer
             pace.answered(answer)
@@ -360,7 +363,7 @@ def walk(
         # before they have answered.
         answers = [answer, *(pages.answer() for _ in range(flying))]
         flying = 0
-        failed = []
+        failed, fatal = [], None
         for answer in answers:
             if answer.error is None:
                 answer = capped(answer)
@@ -368,7 +371,11 @@ def walk(
             elif overran(answer.error) or busy(answer.error):
                 failed.append(answer)
             else:
-                raise answer.error
+                fatal = fatal or answer.error
+        if fatal is not None:
+            # A listing is gone on with from the last of what it was given.
+            yield from take()
+            raise fatal
         rest = pace.setback(failed)
         if total is not None:
             for answer in failed:
