@@ -330,6 +330,8 @@ def fetch_kind(
                 result.append(metadata.compact(item))
             if on_page is not None:
                 on_page(len(result), total)
+    if len(result) != total:
+        raise ValueError("incomplete %s listing" % kind)
     if kind == "Movie":
         attach_extras(api, result, abort)
     return result

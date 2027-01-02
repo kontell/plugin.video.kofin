@@ -1029,27 +1029,32 @@ What remains is kofin's own:
   gets one answer everywhere; a loop of its own is a second answer. `library.fetch_kind` is
   the one listing with rules of its own, the enumeration a deletion is proved by.
 - **A listing asks for as much as the server answers in time, and there is no setting for it**
-  (`backends/api/pace.py`, `library.fetch_kind`). A page is sized to take about five seconds,
-  and one more is asked for beside it, up to three, only while that lists a tenth more items a
-  second. A number that paid has to show it again every so often (`AGAIN`): a server that was
-  only starting when it was tried lists faster later for that alone, and one held to a quarter of
-  a core stayed at three pages of five movies each. Whichever page answers first is replaced at
-  once: sent out in rounds, each waiting for the slowest of its pages, they listed a quick
-  server's songs 17 % slower than three fixed pages in flight did on the Bravia, and no slower as
-  a window. Jellyfin finishes a page nobody waits for any more (`ItemsController.GetItems` never
-  looks at the request's abort), so a page that times out is never replayed: two hundred movies
-  at a time, three at once and three replays each left twelve pages running on a Raspberry Pi
-  server and listed nothing (#509). The listing rests as long as the page was given, then asks
-  for half, one page at a time; a busy answer (429, 502, 503) is given its `Retry-After`. The
-  read budget stays the transport's 30 s, because a stop waits for the page in flight. The cast
-  is 70 to 87 % of a video page's cost on the server and nothing shorter brings it, so a small
-  page loses nothing; a song's page costs a hundred songs before its first, so those stay
-  larger. What makes a listing complete does not move with any of it: every page reports the
-  first page's total, is exactly as long as its place says and repeats no id, in listing order
-  and for one account, or the enumeration fails. A page shorter than asked for is the server's
-  cap only while no page has brought more; after a longer one it is a page cut short. A paced request (`Http.request(paced=True)`)
-  is replayed for a lost connection alone; every other GET keeps its replay after a read
-  timeout, which is how a connection that died without a word is noticed.
+  (`backends/api/pace.py`, `library.fetch_kind`). A page is sized to take about five seconds, and
+  one more is asked for beside it, up to three, only while that lists a tenth more items a second.
+  A number that paid has to show it again every so often (`AGAIN`): a server that was only starting
+  when it was tried lists faster later for that alone, and one held to a quarter of a core stayed
+  at three pages of five movies each. Whichever page answers first is replaced at once: sent out in
+  rounds, each waiting for the slowest of its pages, they listed a quick server's songs 17 % slower
+  than three fixed pages in flight did on the Bravia, and no slower as a window. Jellyfin finishes
+  a page nobody waits for any more (`ItemsController.GetItems` never looks at the request's abort),
+  so the transport never replays a page that timed out: two hundred movies at a time, three at once
+  and three replays each left twelve pages running on a Raspberry Pi server and listed nothing
+  (#509). The listing rests as long as the page was given, then asks for half, one page at a time;
+  one of the smallest size (five videos, fifty songs) is asked for again as it was. A busy answer
+  (429, 502, 503) is given the seconds its `Retry-After` names, a minute at most; without one, or
+  with a date, the rest doubles from five seconds. No more than two pages for each in flight are
+  asked for or wait behind one that has not answered (`AHEAD`): they wait as they came, rows and
+  all, and behind a page that hung the whole listing did, 49 pages of it. The read budget stays the
+  transport's 30 s, because a stop waits for the page in flight. The cast is 70 to 87 % of a video
+  page's cost on the server and nothing shorter brings it, so a small page loses nothing; a song's
+  page costs a hundred songs before its first, so those stay larger. What makes a listing complete
+  does not move with any of it: every page reports the first page's total, is exactly as long as
+  its place says and repeats no id, in listing order and for one account, and the rows are as many
+  as the total in the end, or the enumeration fails. A page shorter than asked for is the server's
+  cap only while no page has brought more; after a longer one it is a page cut short. A paced
+  request (`Http.request(paced=True)`) is replayed for a lost connection alone; every other GET
+  keeps its replay after a read timeout, which is how a connection that died without a word is
+  noticed.
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
   Without #4 they are rollback journals, and the switch is the user's to make: the mode lives
   in the file, so a profile the SQL build or the companion ever switched is already WAL. What the
