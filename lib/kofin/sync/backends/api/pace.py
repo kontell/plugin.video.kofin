@@ -130,8 +130,9 @@ class Pace:
         self._shown = 0
         self._last: deque[tuple[int, float]] = deque()
         self._since = 0.0
-        # When the last pages to answer were asked for.
-        self._begun: deque[float] = deque(maxlen=OVERTAKEN)
+        # When the pages asked for last, of those that answered, were asked
+        # for.
+        self._begun: list[float] = []
         # The items a second of the width below while this one is on trial.
         self._below: Optional[float] = None
         self._again = AGAIN
@@ -162,8 +163,8 @@ class Pace:
         self._setbacks = 0
         self._pages += 1
         self.brought = max(self.brought, answer.items)
-        overtaken = len(self._begun) == OVERTAKEN and answer.began < min(self._begun)
-        self._begun.append(answer.began)
+        overtaken = len(self._begun) == OVERTAKEN and answer.began < self._begun[0]
+        self._begun = sorted([*self._begun, answer.began])[-OVERTAKEN:]
         if overtaken and answer.took > SLOW * TARGET:
             return
         self._fit(answer)
