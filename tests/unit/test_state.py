@@ -168,9 +168,19 @@ def test_stale_entries_expire_without_disturbing_a_fresh_claim():
     assert claimed is not None and claimed["Id"] == "fresh"
 
 
+def test_the_version_playing_goes_with_its_item():
+    state.set_playing_id("42", "2160p")
+    assert state.playing_version() == "2160p"
+    state.set_playing_id("43")
+    assert (state.get_playing_id(), state.playing_version()) == ("43", "")
+    state.set_playing_id("42", "2160p")
+    state.clear_playing_id()
+    assert (state.get_playing_id(), state.playing_version()) == ("", "")
+
+
 def test_clear_all():
     state.set_online(True)
-    state.set_playing_id("42")
+    state.set_playing_id("42", "2160p")
     state.push_play_item({"Path": "p"})
     state.set_watching_names(["Bob"])
     state.set_menu_who(True)
@@ -178,6 +188,7 @@ def test_clear_all():
     state.clear_all()
     assert state.is_online() is False
     assert state.get_playing_id() == ""
+    assert state.playing_version() == ""
     assert state.claim_play_item("p") is None
     assert state.watching_names() == []
     assert state.PROP_MENU_WHO not in FakeWindow.store

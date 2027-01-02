@@ -20,6 +20,10 @@ from kofin.core.urls import BASE_URL
 
 PROP_ONLINE = "kofin.online"
 PROP_PLAYING_ID = "kofin.playing.id"
+# The name of the version playing, which the next entry of Kodi's queue
+# follows (plugin/play.queue_step). The service alone knows it: the plugin
+# process that resolved the play has gone.
+PROP_PLAYING_VERSION = "kofin.playing.version"
 # Earns its place here because addon.xml's <visible> can only test window
 # properties: there is no infolabel that reads an addon setting, so hiding
 # "Play with transcoding" when no bitrates are configured needs the setting
@@ -514,16 +518,24 @@ def take_handed_over_play() -> dict[str, Any]:
     return payload
 
 
-def set_playing_id(item_id: str) -> None:
-    _window().setProperty(PROP_PLAYING_ID, item_id)
+def set_playing_id(item_id: str, version: str = "") -> None:
+    window = _window()
+    window.setProperty(PROP_PLAYING_ID, item_id)
+    window.setProperty(PROP_PLAYING_VERSION, version)
 
 
 def get_playing_id() -> str:
     return _window().getProperty(PROP_PLAYING_ID)
 
 
+def playing_version() -> str:
+    return _window().getProperty(PROP_PLAYING_VERSION)
+
+
 def clear_playing_id() -> None:
-    _window().clearProperty(PROP_PLAYING_ID)
+    window = _window()
+    window.clearProperty(PROP_PLAYING_ID)
+    window.clearProperty(PROP_PLAYING_VERSION)
 
 
 def follow_version(item_id: str, name: str) -> None:
@@ -724,6 +736,7 @@ def clear_all() -> None:
     props = [
         PROP_ONLINE,
         PROP_PLAYING_ID,
+        PROP_PLAYING_VERSION,
         PROP_CONTEXT_BITRATES,
         PROP_PLAYING_STREAMS,
         PROP_PLAYING_MENU,

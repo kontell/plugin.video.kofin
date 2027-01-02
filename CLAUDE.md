@@ -183,12 +183,18 @@ What remains is kofin's own:
   state as the stream path does, so the service reports the play. A request naming a
   source, a track or a bitrate still streams — a download has only the tracks it was made with.
 - **A play that names no source asks which version, where Kodi has none to offer**
-  (`plugin/versions.py`): an episode with several sources on every Kodi, since Kodi
-  groups versions of a movie alone, and a movie on a Kodi without `video_versions`. A play
-  nobody at this Kodi started asks nothing: SyncPlay's and the remote control's URLs carry
-  `unattended`. Play Next plays the next episode's library path, which can carry no parameter
-  of kofin's, so the version it follows travels by name through `state.follow_version`, and a
-  name the next episode lacks is its default version. A download still plays without asking.
+  (`plugin/versions.py`): an episode or a music video with several sources on every Kodi,
+  since Kodi groups versions of a movie alone, and a movie on a Kodi without `video_versions`.
+  A play nobody at this Kodi started asks nothing: SyncPlay's and the remote control's URLs
+  carry `unattended`. Play Next plays the next episode's library path, which can carry no
+  parameter of kofin's, so the version it follows travels by name through
+  `state.follow_version`, and a name the next episode lacks is its default version. A step of
+  Kodi's own queue (the next entry, Next, Previous) follows the version playing the same way
+  (`play.queue_step`), or a list of music videos would stop to ask at each one with versions:
+  Kodi moves its position and resolves the entry before it calls back the end of the one
+  playing, so the service still holds that play and it is the entry beside this one. An entry
+  Kodi plays again from the stream it kept (`Replays`) asks nobody, and comes in the version it
+  was played in. A download still plays without asking.
 - **A scanner ListItem never stamps a zero resume point** (`metadata.listitem` stamps one only
   for a position above zero). Kodi's scanner persists any *set* point —
   `CBookmark::IsSet` is `totalTimeInSeconds > 0` — as a type-1 bookmark, and the in-progress

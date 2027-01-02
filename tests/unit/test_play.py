@@ -1107,9 +1107,11 @@ def test_a_kodi_with_video_versions_asks_nothing_for_a_movie(versions_env):
     assert versions_env["played"] == ["src-hd"]
 
 
-def test_an_episode_asks_on_every_kodi(versions_env):
+@pytest.mark.parametrize("kind", ["Episode", "MusicVideo"])
+def test_an_episode_or_a_music_video_asks_on_every_kodi(versions_env, kind):
+    """Kodi groups versions of a movie alone."""
     versions_env["features"].add("video_versions")
-    versions_env["api"]._item["Type"] = "Episode"
+    versions_env["api"]._item["Type"] = kind
     versions_env["dialog"].select_answers = [0]
     run_play({"id": "m1"}, resume=False)
     assert len(versions_env["dialog"].selects) == 1
@@ -1117,7 +1119,7 @@ def test_an_episode_asks_on_every_kodi(versions_env):
 
 
 def test_other_kinds_with_several_sources_ask_nothing(versions_env):
-    versions_env["api"]._item["Type"] = "MusicVideo"
+    versions_env["api"]._item["Type"] = "Video"
     run_play({"id": "m1"}, resume=False)
     assert versions_env["dialog"].selects == []
     assert versions_env["asked"] == [None]
@@ -1164,6 +1166,76 @@ def test_a_hint_for_another_episode_still_asks(versions_env):
     versions_env["dialog"].select_answers = [0]
     run_play({"id": "m1"}, resume=False)
     assert len(versions_env["dialog"].selects) == 1
+
+
+def _row(item_id):
+    """An item's library row, as Kodi queues it."""
+    return (
+        "plugin://plugin.video.kofin/native/key/library/musicvideos/?mode=play&id="
+        + item_id
+    )
+
+
+@pytest.fixture
+def queued(versions_env, monkeypatch):
+    """Three clips in Kodi's video playlist, the item under test (``m1``) in
+    the middle."""
+    versions_env["api"]._item["Type"] = "MusicVideo"
+    queue = VideoQueue([_row("a"), _row("m1"), _row("c")], 1)
+    monkeypatch.setattr(play.xbmc, "PlayList", queue)
+    versions_env["queue"] = queue
+    return versions_env
+
+
+@pytest.mark.parametrize("playing", ["a", "c"])
+def test_a_step_of_the_queue_follows_the_version_without_asking(queued, playing):
+    """Kodi resolves the next entry, or Previous's, while the service still
+    holds the one that was playing."""
+    play.state.set_playing_id(playing, "2160p")
+    run_play({"id": "m1"}, resume=False)
+    assert queued["dialog"].selects == []
+    assert queued["asked"] == ["src-uhd"]
+
+
+def test_repeat_all_steps_from_the_last_entry_to_the_first(queued):
+    queued["queue"].entries.append(QueueEntry(_row("d")))
+    queued["queue"].entries.append(queued["queue"].entries.pop(0))
+    queued["queue"].position = 0
+    assert play._entry_id(queued["queue"], 3) == "a"
+    play.state.set_playing_id("a", "2160p")
+    run_play({"id": "m1"}, resume=False)
+    assert queued["dialog"].selects == []
+    assert queued["asked"] == ["src-uhd"]
+
+
+@pytest.mark.parametrize("version", ["", "Acoustic"])
+def test_a_step_to_an_item_without_the_version_takes_its_default(queued, version):
+    play.state.set_playing_id("a", version)
+    run_play({"id": "m1"}, resume=False)
+    assert queued["dialog"].selects == []
+    assert queued["asked"] == [None]
+
+
+@pytest.mark.parametrize(
+    "playing, entries, position",
+    [
+        ("", ["a", "m1", "c"], 1),  # the viewer starts a queue in the middle
+        ("z", ["a", "m1", "c"], 1),  # picked while something else plays
+        ("m1", ["m1"], 0),  # picked again from its own row
+        ("a", ["m1"], 0),  # picked from a listing while another plays
+        ("a", ["a", "m1", "c"], -1),  # a play outside the playlist
+        ("d", ["a", "m1", "c", "d", "e"], 1),  # picked out of the queue
+    ],
+)
+def test_a_play_the_viewer_chose_asks(queued, playing, entries, position):
+    queued["queue"].entries = [QueueEntry(_row(entry)) for entry in entries]
+    queued["queue"].position = position
+    if playing:
+        play.state.set_playing_id(playing, "2160p")
+    queued["dialog"].select_answers = [0]
+    run_play({"id": "m1"}, resume=False)
+    assert len(queued["dialog"].selects) == 1
+    assert queued["asked"] == ["src-hd"]
 
 
 def test_a_downloaded_movie_plays_its_download_without_asking(

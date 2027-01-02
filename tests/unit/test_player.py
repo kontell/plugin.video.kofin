@@ -291,6 +291,17 @@ def test_claim_and_report_lifecycle(monkeypatch):
     assert state.get_playing_id() == ""
 
 
+def test_the_version_playing_is_told_for_as_long_as_it_plays(monkeypatch):
+    """The next entry of Kodi's queue is resolved before the end of this one
+    is called back, and follows it (plugin/play.queue_step)."""
+    player, _api = make_player(monkeypatch)
+    queue_item(MediaSourceName="2160p")
+    player.onPlayBackStarted()
+    assert state.playing_version() == "2160p"
+    player.onPlayBackEnded()
+    assert state.playing_version() == ""
+
+
 def test_a_live_play_names_its_live_stream_in_every_report(monkeypatch):
     """Jellyfin closes a live stream, and frees its tuner, at stop or when the
     session ends only when a report names it."""
@@ -466,6 +477,26 @@ def test_a_stream_kodi_plays_again_from_its_playlist_is_reported(monkeypatch):
     player.onPlayBackStopped()
     drain(player)
     assert api.calls[-1][0] == "stopped"
+
+
+def test_an_entry_played_again_keeps_the_version_it_was_played_in(monkeypatch):
+    """Kodi opens the stream it kept, whatever has played since: that version
+    is the one to report, and the one the next step of the queue follows."""
+    player, api = make_player(monkeypatch, "http://s/a")
+    queue_item("http://s/a", Id="a", MediaSourceId="uhd", MediaSourceName="2160p")
+    player.onPlayBackStarted()
+    monkeypatch.setattr(player, "getPlayingFile", lambda: "http://s/b")
+    queue_item("http://s/b", Id="b", MediaSourceId="only", MediaSourceName="1080p")
+    player.onPlayBackStarted()
+    assert state.playing_version() == "1080p"
+
+    monkeypatch.setattr(player, "getPlayingFile", lambda: "http://s/a")
+    player.onPlayBackStarted()
+    drain(player)
+
+    assert (state.get_playing_id(), state.playing_version()) == ("a", "2160p")
+    kind, report = api.calls[-1]
+    assert (kind, report["ItemId"], report["MediaSourceId"]) == ("playing", "a", "uhd")
 
 
 def test_a_play_again_starts_from_the_play_as_it_was_queued(monkeypatch):

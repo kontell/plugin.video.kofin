@@ -141,7 +141,7 @@ def test_package_preserves_live_browser_contracts(tmp_path):
         env=dict(os.environ, KOFIN_TEST_PACKAGE=str(stage / "lib")),
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

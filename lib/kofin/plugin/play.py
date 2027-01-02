@@ -485,6 +485,30 @@ def _entry_id(playlist: xbmc.PlayList, position: int) -> str:
     return str((parse_qs(urlsplit(path).query).get("id") or [""])[0])
 
 
+def queue_step(item_id: str) -> Optional[str]:
+    """The name of the version that was playing, when this play is a step of
+    Kodi's video playlist (the next entry at the end of one, or Next and
+    Previous) and not a play the viewer chose; None for any other.
+
+    Kodi moves its position and resolves the entry before it tells anyone
+    that the one playing has ended or stopped, so the service still holds
+    that play, and it is the entry beside this one. A play the viewer chose
+    finds none held, or one that is not in the queue beside it. An entry Kodi
+    plays again from the stream it kept never gets here, and plays in the
+    version it was played in (service/player.Replays).
+    """
+    playing = state.get_playing_id()
+    playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+    size, position = playlist.size(), playlist.getposition()
+    if not playing or size < 2 or _entry_id(playlist, position) != item_id:
+        return None
+    # Repeat-all steps from either end to the other.
+    beside = {(position - 1) % size, (position + 1) % size}
+    if playing not in {_entry_id(playlist, at) for at in beside}:
+        return None
+    return state.playing_version()
+
+
 def queue_parts(
     request: Request, item_id: str, parts: list[JsonDict], server: str
 ) -> bool:
@@ -905,6 +929,8 @@ def play(request: Request) -> None:
             else:
                 request.params.pop("dbid", None)
         if not local_path and not request.params.get(PARAM_MEDIA_SOURCE):
+            if followed is None and versions.sources(item):
+                followed = queue_step(item_id)
             chosen = versions.choose(
                 item, request.params.get(PARAM_UNATTENDED) == "1", followed
             )

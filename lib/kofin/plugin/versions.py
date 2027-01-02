@@ -18,16 +18,27 @@ HEADING = 40000
 
 def unfiled(item: JsonDict) -> bool:
     """Whether Kodi has no versions of this item to choose between: an
-    episode on every Kodi, since Kodi groups versions of a movie alone, and a
-    movie on a Kodi without the video_versions feature."""
+    episode or a music video on every Kodi, since Kodi groups versions of a
+    movie alone, and a movie on a Kodi without the video_versions feature."""
     kind = item.get("Type")
-    if kind == "Episode":
+    if kind in ("Episode", "MusicVideo"):
         return True
     if kind != "Movie":
         return False
     from kofin.sync.backends.api.capabilities import has
 
     return not has("video_versions")
+
+
+def sources(item: JsonDict) -> list[JsonDict]:
+    """The media sources a play of the item chooses between; none where there
+    is one alone, or where Kodi offers them itself."""
+    found = [
+        source
+        for source in item.get("MediaSources") or []
+        if isinstance(source, dict) and source.get("Id")
+    ]
+    return found if len(found) > 1 and unfiled(item) else []
 
 
 def _name(source: JsonDict) -> str:
@@ -38,34 +49,30 @@ def choose(item: JsonDict, unattended: bool, followed: Optional[str]) -> Optiona
     """The media source of a play that names none: the version the viewer
     picks, "" for the server's default, None when the viewer cancelled.
 
-    Only an item with several sources that Kodi offers no versions of asks.
-    An ``unattended`` play takes the default, and one Play Next started
-    (``followed``, the name of the version that was playing) takes the
-    version of that name, or the default when there is none.
+    Only an item with several ``sources`` asks. An ``unattended`` play takes
+    the default, and one that follows another (``followed``, the name of the
+    version that was playing: Play Next's, or a step of Kodi's queue) takes
+    the version of that name, or the default when there is none.
     """
-    sources = [
-        source
-        for source in item.get("MediaSources") or []
-        if isinstance(source, dict) and source.get("Id")
-    ]
-    if len(sources) < 2 or not unfiled(item) or unattended:
+    offered = sources(item)
+    if not offered or unattended:
         return ""
     if followed is not None:
         wanted = followed.strip().casefold()
         return next(
             (
                 str(source["Id"])
-                for source in sources
+                for source in offered
                 if wanted and _name(source).casefold() == wanted
             ),
             "",
         )
     labels: list[Union[str, xbmcgui.ListItem]] = [
-        _name(source) or str(item.get("Name") or source["Id"]) for source in sources
+        _name(source) or str(item.get("Name") or source["Id"]) for source in offered
     ]
     index = xbmcgui.Dialog().select(
         xbmc.getLocalizedString(HEADING), labels, preselect=0
     )
     if index < 0:
         return None
-    return str(sources[index]["Id"])
+    return str(offered[index]["Id"])
