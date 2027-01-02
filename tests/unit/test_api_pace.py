@@ -421,6 +421,38 @@ def test_few_pages_wait_behind_one_that_hangs(seconds):
     assert server.widest == pace.WIDEST and most <= pace.AHEAD * pace.WIDEST
 
 
+@pytest.mark.parametrize(
+    "bounds, total, fixed, each, nth",
+    [
+        # All but the last hang while one more at once is on trial.
+        (VIDEO, 5075, 0.08, 0.0165, 3),
+        (VIDEO, 1834, 0.07, 0.026, 3),
+        (MUSIC, 26770, 0.22, 0.00185, 4),
+        (MUSIC, 26770, 0.22, 0.00185, 15),
+    ],
+)
+def test_a_page_that_hangs_by_itself_costs_its_own_time(
+    bounds, total, fixed, each, nth
+):
+    """Its connection stalled, and the server answered others meanwhile: it is
+    asked for as much at once as before."""
+
+    def listed(hangs):
+        server = Modelled(total, fixed, each, many_cores, uneven=0.25)
+        ask = server.ask
+
+        def asked(page):
+            ask(page)
+            if hangs and len(server.asked) == nth:
+                server.running[page] = 14.0  # some 25 s beside two others
+
+        server.ask = asked
+        server.list(bounds)
+        return server.now
+
+    assert listed(True) < listed(False) + 20
+
+
 class Fickle:
     """Pages that answer in any order, hang, fail and are cut at a cap."""
 
