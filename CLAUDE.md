@@ -1079,10 +1079,13 @@ What remains is kofin's own:
   total that moved) is never gone on with. The change feed is read from before the first page of
   the oldest listing used, and is set back to there when a catch-up has read past it in the
   meantime (`Library._rewind`), or a change to a row listed before the failure would be lost. It
-  is read at once after such a listing and ahead of the pass (`full_sync` answers True), because
-  an edit made in the meantime can be in Kodi already, and the row held is from before it. A try
-  that got further than any before it has every wait start over, whatever had failed
-  (`Listing.advanced`, `_note_work_failure`): the server answers.
+  is read at once after such a listing and ahead of the pass (`full_sync` answers True), for what
+  changed while the server was out of reach. What Kofin published in the meantime is in the
+  listing already, since a newer answer takes the place of the row held (`Listing.renew`): the
+  older one would undo what an event had brought, or a viewer's Refresh of an answer the server
+  corrected without a save, which no change feed has. A try that got further than any before it
+  has the stages' waits start over, whatever they had failed by (`Listing.advanced`,
+  `_note_work_failure`): the server answers. A failing pass keeps its own (`_note_failure`).
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
   Without #4 they are rollback journals, and the switch is the user's to make: the mode lives
   in the file, so a profile the SQL build or the companion ever switched is already WAL. What the

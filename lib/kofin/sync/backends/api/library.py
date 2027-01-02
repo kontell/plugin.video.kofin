@@ -199,8 +199,16 @@ class Listing:
         # When its last page came, by a clock that runs while a device sleeps.
         self.moved = time.time()
         self.rows: list[dict[str, Any]] = []
-        self.seen: set[str] = set()
+        # Where among them each id is.
+        self.seen: dict[str, int] = {}
         self.total = 0
+
+    def renew(self, items: Iterable[dict[str, Any]]) -> None:
+        """Take the newer answer for the rows it holds."""
+        for item in items:
+            at = self.seen.get(item["Id"])
+            if at is not None:
+                self.rows[at] = item
 
 
 # One page of a listing from one client: the items it brought, the listing's
@@ -392,7 +400,7 @@ def fetch_kind(
                         or (kind in ("Season", "Episode") and not item.get("SeriesId"))
                     ):
                         raise ValueError("invalid or duplicate %s" % kind)
-                    listing.seen.add(item["Id"])
+                    listing.seen[item["Id"]] = len(listing.rows)
                     listing.rows.append(metadata.compact(item))
                 listing.moved = time.time()
                 if on_page is not None:
@@ -930,8 +938,9 @@ class Library(threading.Thread):
             self._unsynced_tried.update(unsynced)
             self._catchup_due = time.monotonic() + 30
             self._bar().attend()
-            if self.full_sync(unsynced):
-                self._catchup_due = 0.0
+            if not self.full_sync(unsynced):
+                return
+            self._catchup_due = 0.0
         elif (
             self._full_due
             or not enumerated
@@ -1129,9 +1138,9 @@ class Library(threading.Thread):
     def full_sync(self, libraries: Optional[Iterable[str]] = None) -> bool:
         """Enumerate the selected libraries (or the named ones) completely.
 
-        True when some of it was listed by a try that failed. An edit made
-        since may be in Kodi already, and the change feed has to bring it
-        again before a pass takes the older row there.
+        True when some of it was listed by a try that failed: what changed on
+        the server since is the change feed's to bring, before a pass takes
+        the older rows to Kodi.
         """
         bar = self._bar()
         try:
@@ -1785,6 +1794,10 @@ class Library(threading.Thread):
         (PASS_SETTLE): an event or an edit's re-read can be followed by the
         server's echo of it. A listing or a catch-up is an answer as of one
         moment, and nothing follows it.
+
+        A listing that waits for its next try was given its rows before this,
+        and has to end with these: a viewer's Refresh, say, brings what the
+        change feed after the listing cannot.
         """
         playing = self._playing()
         if playing:
@@ -1800,6 +1813,8 @@ class Library(threading.Thread):
                     item["UserData"] = known.get("UserData") or {}
                 break
         self.store.publish(items, **placement)
+        for listing in self._listings.values():
+            listing.renew(items)
         if settle:
             self._published_at = time.monotonic()
 
@@ -2075,7 +2090,7 @@ class Library(threading.Thread):
         told apart by signature, so two stages failing in turn (the outbox
         every tick, the catch-up when it is due) each keep their own count
         and the tick waits for the longer. Where a listing got further than
-        before, the server answers, and every count starts over."""
+        before, the server answers, and the counts start over."""
         if any([listing.advanced() for listing in self._listings.values()]):
             self._work_failures = {}
         signature = _signature(error)
