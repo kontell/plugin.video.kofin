@@ -1074,24 +1074,24 @@ What remains is kofin's own:
   `Library._listings`). What every kind of every library had brought is kept until all of it is
   published, or until a try that finds the last page any of them brought an hour old
   (`LISTING_KEPT`, twice the longest wait before a try); the rows are in memory alone, so a Kodi
-  restart starts over. The next try first asks again for the ids and the user data of the rows
-  held (`_stands`), which costs the server a hundredth of listing a movie or an episode, a
-  twentieth of a show and a quarter of a song. Every id is compared: one item deleted and one
-  added ahead of the last row leave it and the total where they were, and an account's rights
-  that changed do the same with nothing saved on the server. The user data of now takes the
-  place of what the rows were listed with, because a play or a mark is no save either: without a
-  companion nothing would correct a mark Kodi had already and the older row took off. What no
-  longer stands is listed from the start. A library's kept listings go when it is published,
-  never with another's (`_let_go`). A listing that contradicts itself (a repeat, a short page, a
-  total that moved) is never gone on with. The change feed is read from before the first page of
-  the oldest listing used, and is set back to there when a catch-up has read past it in the
-  meantime (`Library._rewind`), or a change to a row listed before the failure would be lost. It
-  is read at once after such a listing and ahead of the pass (`full_sync` answers True), for what
-  changed while the server was out of reach. What Kofin published in the meantime is in the
+  restart starts over. The next try first asks again for the ids and the user data of the rows held
+  (`_stands`), which costs the server a hundredth of listing a movie or an episode, a twentieth of
+  a show and a quarter of a song. Every id is compared: one item deleted and one added ahead of the
+  last row leave it and the total where they were, and an account's rights that changed do the same
+  with nothing saved on the server. The user data of now takes the place of what the rows were
+  listed with, because a play or a mark is no save either: without a companion nothing would
+  correct a mark Kodi had already and the older row took off. What no longer stands is listed from
+  the start. A library's kept listings go when it is published, never with another's (`_let_go`). A
+  listing that contradicts itself (a repeat, a short page, a total that moved) is never gone on
+  with. The change feed is read from before the first page of the oldest listing used, and is set
+  back to there when a catch-up has read past it in the meantime (`Library._rewind`), or a change
+  to a row listed before the failure would be lost. It is read at once after such a listing and
+  ahead of the pass (`full_sync` answers True), for what changed while the server was out of reach;
+  a catch-up that fails does not hold the pass back. What Kofin published in the meantime is in the
   listing already, since a newer answer takes the place of the row held (`Listing.renew`): the
   older one would undo what an event had brought, or a viewer's Refresh of an answer the server
-  corrected without a save, which no change feed has. A try that got further than any before it
-  has the stages' waits start over, whatever they had failed by (`Listing.advanced`,
+  corrected without a save, which no change feed has. A try that got further than any before it has
+  the stages' waits start over, whatever they had failed by (`Listing.advanced`,
   `_note_work_failure`): the server answers. A failing pass keeps its own (`_note_failure`).
 - **Kodi 23 with kontell/xbmc #4 runs its databases in WAL, and kofin never switches them.**
   Without #4 they are rollback journals, and the switch is the user's to make: the mode lives
