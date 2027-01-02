@@ -29,6 +29,9 @@ WIDEST = 3
 # flight. They wait as they came, rows and all, and a page that hangs would
 # have the whole listing do so.
 AHEAD = 2
+# Pages asked for after a slow one and answered before it that show it hung by
+# itself, on a connection that stalled say. A slow server keeps them all.
+OVERTAKEN = 2
 # How much faster a listing has to get for one more page in flight to stay:
 # pages that compete for the server cost it more for the same items.
 PAYS = 1.1
@@ -127,6 +130,8 @@ class Pace:
         self._shown = 0
         self._last: deque[tuple[int, float]] = deque()
         self._since = 0.0
+        # When the last pages to answer were asked for.
+        self._begun: deque[float] = deque(maxlen=OVERTAKEN)
         # The items a second of the width below while this one is on trial.
         self._below: Optional[float] = None
         self._again = AGAIN
@@ -157,6 +162,10 @@ class Pace:
         self._setbacks = 0
         self._pages += 1
         self.brought = max(self.brought, answer.items)
+        overtaken = len(self._begun) == OVERTAKEN and answer.began < min(self._begun)
+        self._begun.append(answer.began)
+        if overtaken and answer.took > SLOW * TARGET:
+            return
         self._fit(answer)
         if answer.began < self._since:
             return  # asked for beside another number of pages
