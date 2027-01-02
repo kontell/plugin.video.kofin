@@ -940,10 +940,17 @@ class Library(threading.Thread):
             self._unsynced_tried.update(unsynced)
             self._catchup_due = time.monotonic() + 30
             self._bar().attend()
-            if not self.full_sync(unsynced):
-                return
-            self._catchup_due = 0.0
-        elif (
+            try:
+                self.full_sync(unsynced)
+            except InterruptedError:
+                raise
+            except Exception:
+                # Tried once here. From now on it is the command that change
+                # sends, which comes again until it is done.
+                self._queue.put(("SyncLibrary", {"Id": ",".join(unsynced)}, True))
+                raise
+            return
+        if (
             self._full_due
             or not enumerated
             or not watermark

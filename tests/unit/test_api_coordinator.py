@@ -1854,6 +1854,34 @@ def test_the_change_feed_follows_a_listing_gone_on_with_at_once(
     assert caught_up == ([everything] if failed else [])
 
 
+def test_a_library_selected_while_no_worker_ran_is_listed_until_it_is_there(
+    store, monkeypatch
+):
+    """A listing that stops is gone on with in the next tick, as the command
+    that the setting change would have sent, and the catch-up still runs."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    _whitelist(monkeypatch, LIB)
+    caught_up = []
+    w.catch_up = lambda: caught_up.append(True)
+    store.set_watermark(watermark="2026-01-01T00:00:00Z", enumerated=time.time())
+    with pytest.raises(library.ListingStopped):
+        w.refresh()
+    w._catchup_due = 0.0
+    w.refresh()
+    assert caught_up and not store.records(library=LIB2)
+    asked.clear()
+    w.commands()
+    assert len(store.records(library=LIB2)) == len(show_bundle())
+    # What it had listed before it stopped is only looked at again.
+    shows = [params for _, kind, params in asked if kind == "Series"]
+    assert [params["Fields"] for params in shows] == [""]
+    assert w._queue.empty()
+
+
 def _whitelist(monkeypatch, *libraries):
     from kofin.sync.backends.api import library
 
