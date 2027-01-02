@@ -1882,6 +1882,32 @@ def test_a_library_selected_while_no_worker_ran_is_listed_until_it_is_there(
     assert w._queue.empty()
 
 
+def test_a_library_a_command_is_to_list_is_left_to_it(store, monkeypatch):
+    """Chosen in the settings, it is in the selection and not synced while
+    its command waits for the next try. Taken for one nobody heard of, it was
+    asked for again at once, and listed twice when the server was back."""
+    server = Server({LIB: [movie()], LIB2: show_bundle()})
+    asked = _gone_at(server, LIB2, "Episode")
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    _whitelist(monkeypatch, LIB)
+    w.catch_up = lambda: None
+    store.set_watermark(watermark="2026-01-01T00:00:00Z", enumerated=time.time())
+    w.enqueue_command("SyncLibrary", {"Id": LIB2})
+    w.refresh()
+    assert not asked
+    with pytest.raises(RuntimeError, match="commands remain pending"):
+        w.commands()
+    asked.clear()
+    w._catchup_due = 0.0
+    w.refresh()
+    assert not asked and w._queue.qsize() == 1
+    w.commands()
+    w.refresh()
+    assert len(store.records(library=LIB2)) == len(show_bundle())
+    assert len([kind for _, kind, _ in asked if kind == "Episode"]) == 1
+    assert w._queue.empty()
+
+
 def _whitelist(monkeypatch, *libraries):
     from kofin.sync.backends.api import library
 
