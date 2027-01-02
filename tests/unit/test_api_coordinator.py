@@ -1783,13 +1783,36 @@ def test_a_listing_that_got_further_has_the_waits_start_over(store, monkeypatch)
     assert [wait_after(n) for n in (0, 25, 25, 25, 10, 26)] == [40, 5, 10, 20, 40, 5]
 
 
+@pytest.mark.parametrize("command", ["RefreshItems", "changed"])
+def test_a_newer_answer_takes_the_place_of_the_row_a_listing_holds(
+    store, monkeypatch, command
+):
+    """Published while the listing waited, by a viewer's Refresh of what the
+    server corrected without a word or by an event: the row it was given
+    before that would undo it, and no catch-up need bring it back."""
+    from kofin.sync.backends.api import library
+
+    server = Server({LIB: [movie(), movie("b")], LIB2: show_bundle()})
+    w = worker(store, server, [LIB, LIB2], monkeypatch)
+    w.full_sync()
+    _gone_at(server, LIB2, "Episode")
+    with pytest.raises(library.ListingStopped):
+        w.full_sync()
+    server.libraries[LIB][1]["Overview"] = "Corrected"
+    w.command(command, {"Id": "b"} if command == "RefreshItems" else ["b"])
+    assert store.item("b")["Overview"] == "Corrected"
+    w.full_sync()
+    assert store.item("b")["Overview"] == "Corrected"
+    assert store.item("a")["Overview"] == "Original"
+
+
 @pytest.mark.parametrize("failed", [True, False])
 @pytest.mark.parametrize("named", [True, False])
 def test_the_change_feed_follows_a_listing_gone_on_with_at_once(
     store, monkeypatch, failed, named
 ):
-    """An edit made while it waited is in Kodi, and the row it holds is from
-    before: the newer one has to be back before the pass that follows."""
+    """An edit made while the server was out of reach: nothing brought it, and
+    the row held is from before."""
     from kofin.sync.backends.api import library
 
     server = Server({LIB: [movie()], LIB2: show_bundle()})
