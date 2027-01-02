@@ -14,7 +14,7 @@ from kofin.core.http import JellyfinError
 from kofin.core.log import Logger
 from kofin.core.settings import Credentials
 from kofin.core.urls import plugin_url
-from kofin.plugin import feedback, listitems
+from kofin.plugin import feedback, listitems, rated
 from kofin.plugin.router import Request
 
 LOG = Logger(__name__)
@@ -644,7 +644,10 @@ def structural_rows(
     library's nodes, its years or tags — from ``(label, icon, params)``
     triples, closed with the empty content type the skins need to draw
     ``setArt(icon)`` instead of watched-status overlays."""
-    entries = [structural_row(label, icon, params) for label, icon, params in rows]
+    entries = rated.links(
+        request.params,
+        [structural_row(label, icon, params) for label, icon, params in rows],
+    )
     xbmcplugin.addDirectoryItems(request.handle, entries, len(entries))
     xbmcplugin.setContent(request.handle, content)
     xbmcplugin.endOfDirectory(request.handle)
@@ -1156,19 +1159,18 @@ def _node_menu(request: Request, api: Api, media: str, view_id: str) -> None:
 def _extras_node(request: Request, api: Api, view_id: str) -> None:
     """The Extras node: series in the view that advertise special features,
     each opening its extras listing."""
-    result = api.items(
-        {
-            "ParentId": view_id,
-            "IncludeItemTypes": "Series",
-            "Recursive": True,
-            "Fields": BROWSE_FIELDS_VIDEO + ",SpecialFeatureCount",
-            "SortBy": "SortName",
-            "SortOrder": "Ascending",
-        }
-    )
+    query = {
+        "ParentId": view_id,
+        "IncludeItemTypes": "Series",
+        "Recursive": True,
+        "Fields": BROWSE_FIELDS_VIDEO + ",SpecialFeatureCount",
+        "SortBy": "SortName",
+        "SortOrder": "Ascending",
+    }
+    shows = rated.items(api, query, rated.wanted(request.params))
     entries = []
     resume_offset = settings.resume_offset()
-    for item in specials_only(result.get("Items", [])):
+    for item in specials_only(shows):
         # No apply_backdrop: these are series rows, and a media row keeps
         # whatever backdrop the server gave it or none (MEDIA_TYPES).
         li = listitems.build(item, api.server, resume_offset=resume_offset)
@@ -1271,62 +1273,63 @@ def _append_extras_entry(request: Request, api: Api, item_id: str) -> None:
 def _list_items(
     api: Api, media: str, folder: str, view_id: str, request: Request
 ) -> tuple[list[JsonDict], str]:
-    """Fetch the item list for a folder; returns (items, kodi content type)."""
+    """Fetch the item list for a folder; returns (items, kodi content type).
+
+    With ``maxrating`` every one is limited to that age rating (rated.py)
+    but the genres, whose links carry it on.
+    """
+    rating = rated.wanted(request.params)
     # Special routes first.
     if folder == "nextup":
         result = api.next_up(view_id, bounded_fields())
-        return result.get("Items", []), "episodes"
+        return rated.rows(api, result.get("Items", []), rating), "episodes"
     if folder == "recentalbums":
         # Latest, not a sort: an album's DateCreated is when the server's
         # scanner last created its row, so the node asks /Items/Latest, which
         # sorts the songs and groups them by album, as the web client does.
-        return api.latest(view_id, "Audio", BROWSE_FIELDS, RECENT_LIMIT), "albums"
+        albums = api.latest(view_id, "Audio", BROWSE_FIELDS, RECENT_LIMIT)
+        return rated.rows(api, albums, rating), "albums"
     if folder == "genres":
         # Empty content, like the node menu above it (structural_art).
         result = api.genres(view_id, ITEM_TYPES.get(media, ""))
         return result.get("Items", []), ""
     if folder == "artists":
         result = api.artists(view_id)
-        return result.get("Items", []), "artists"
+        return rated.rows(api, result.get("Items", []), rating), "artists"
     if folder == "albumartists":
         result = api.album_artists(view_id)
-        return result.get("Items", []), "artists"
+        return rated.rows(api, result.get("Items", []), rating), "artists"
 
     query = node_query(media, folder, view_id)
     if query is not None:
         content = _node_content(media, folder)
-        return api.items(query).get("Items", []), content
+        return rated.items(api, query, rating), content
 
     # Drill-down into a concrete item id.
     item_type = media  # for drill-down paths, `type` carries the item type
     if item_type == "series":
-        return api.seasons(folder).get("Items", []), "seasons"
+        seasons = api.seasons(folder).get("Items", [])
+        return rated.rows(api, seasons, rating), "seasons"
     if item_type == "season":
         series = request.params.get("series", "")
-        return (
-            api.episodes(series, folder, bounded_fields()).get("Items", []),
-            "episodes",
-        )
+        episodes = api.episodes(series, folder, bounded_fields()).get("Items", [])
+        return rated.rows(api, episodes, rating), "episodes"
     if item_type == "musicartist":
-        result = api.items(
-            {
-                "ArtistIds": folder,
-                "IncludeItemTypes": "MusicAlbum",
-                "Recursive": True,
-                "Fields": BROWSE_FIELDS,
-                "SortBy": "ProductionYear,SortName",
-            }
-        )
-        return result.get("Items", []), "albums"
+        query = {
+            "ArtistIds": folder,
+            "IncludeItemTypes": "MusicAlbum",
+            "Recursive": True,
+            "Fields": BROWSE_FIELDS,
+            "SortBy": "ProductionYear,SortName",
+        }
+        return rated.items(api, query, rating), "albums"
     if item_type == "musicalbum":
-        result = api.items(
-            {
-                "ParentId": folder,
-                "Fields": BROWSE_FIELDS,
-                "SortBy": "ParentIndexNumber,IndexNumber,SortName",
-            }
-        )
-        return result.get("Items", []), "songs"
+        query = {
+            "ParentId": folder,
+            "Fields": BROWSE_FIELDS,
+            "SortBy": "ParentIndexNumber,IndexNumber,SortName",
+        }
+        return rated.items(api, query, rating), "songs"
     if item_type == "playlist":
         # /Items answers a playlist's items once each, in the order SortBy
         # names; the playlist's own route answers its entries in its order,
@@ -1341,14 +1344,13 @@ def _list_items(
                 what="playlist %s" % folder,
             )
         )
+        entries = rated.rows(api, entries, rating)
         return entries, _guess_content(entries)
 
     # Generic container (boxset, folder, photo album, view children).
     parent = folder if folder != "children" else view_id
-    result = api.items(
-        {"ParentId": parent, "Fields": BROWSE_FIELDS_VIDEO, "SortBy": "SortName"}
-    )
-    items = result.get("Items", [])
+    query = {"ParentId": parent, "Fields": BROWSE_FIELDS_VIDEO, "SortBy": "SortName"}
+    items = rated.items(api, query, rating)
     content = "movies" if item_type == "boxset" else _guess_content(items)
     return items, content
 
@@ -1418,6 +1420,7 @@ def _add_items(
         # Play, so server-side actions live in plugin/context.py.
         entries.append((path, li, listitems.is_folder(item)))
 
+    entries = rated.links(request.params, entries)
     xbmcplugin.addDirectoryItems(request.handle, entries, len(entries))
 
 
