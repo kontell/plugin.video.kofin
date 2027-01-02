@@ -47,7 +47,7 @@ def test_partial_enumeration_never_changes_store(store, pages):
     store.publish([movie()], library=LIB)
     before = store.records(), store.generation()
     replies = iter(pages)
-    api = SimpleNamespace(user_id="u", items=lambda params: next(replies))
+    api = SimpleNamespace(user_id="u", items=lambda params, paced=False: next(replies))
     kind = pages[0]["Items"][0]["Type"] if pages[0]["Items"] else "Movie"
     with pytest.raises(ValueError):
         store.publish(fetch_kind(api, LIB, kind), library=LIB)
@@ -57,7 +57,7 @@ def test_partial_enumeration_never_changes_store(store, pages):
 def test_pagination_uses_supported_sort_keys_and_compacts():
     seen = []
 
-    def page(params):
+    def page(params, paced=False):
         seen.append(params)
         return {
             "Items": [movie(ImageBlurHashes={"Primary": {}})],
@@ -78,7 +78,7 @@ def test_full_enumeration_publishes_every_kind_after_all_fetches(store, monkeypa
     w = worker(store, server, [LIB, LIB2], monkeypatch)
     failing = server.items
 
-    def flaky(params):
+    def flaky(params, paced=False):
         if (
             params.get("ParentId") == LIB2
             and params.get("IncludeItemTypes") == "Episode"
@@ -144,9 +144,9 @@ def test_a_first_selection_is_listed_once(store, monkeypatch):
     w = worker(store, server, [LIB, LIB2], monkeypatch)
     listings = []
     items = server.items
-    server.items = lambda params: listings.append(params.get("ParentId")) or items(
-        params
-    )
+    server.items = lambda params, paced=False: listings.append(
+        params.get("ParentId")
+    ) or items(params)
     w.command("SyncLibrary", {"Id": LIB})
     assert listings == [] and w._full_due
     w.refresh()
@@ -172,7 +172,9 @@ def test_a_first_listing_is_named_in_the_status_while_it_runs(store, monkeypatch
     _named_states(monkeypatch)
     seen = []
     items = server.items
-    server.items = lambda params: seen.append(status.read()) or items(params)
+    server.items = lambda params, paced=False: seen.append(status.read()) or items(
+        params
+    )
 
     w.full_sync()
 
@@ -1268,9 +1270,10 @@ class PagedServer:
         self.widest = 0
         self.closed = 0
 
-    def items(self, params):
+    def items(self, params, paced=False):
         import time
 
+        assert paced
         with self.lock:
             self.flying += 1
             self.widest = max(self.widest, self.flying)
@@ -1292,9 +1295,11 @@ class PagedServer:
 
 
 def paged(monkeypatch, count, tamper=None, page=10):
+    """A server and its clients; every page is asked for ``page`` long."""
     from kofin.sync.backends.api import library
+    from kofin.sync.backends.api.pace import Bounds
 
-    monkeypatch.setattr(library, "PAGE", page)
+    monkeypatch.setattr(library, "VIDEO", Bounds(page, page, page))
     log = []
     first = PagedServer(count, log, tamper)
     workers = []
@@ -1308,7 +1313,7 @@ def paged(monkeypatch, count, tamper=None, page=10):
 
 def test_pages_after_the_first_are_fetched_side_by_side_in_listing_order(monkeypatch):
     """The rows are the listing's, in its order, whichever page answered
-    first; no more than PAGERS requests fly at once and every worker's
+    first; no more than WIDEST requests fly at once and every worker's
     client is closed."""
     from kofin.sync.backends.api import library
 
@@ -1324,7 +1329,7 @@ def test_pages_after_the_first_are_fetched_side_by_side_in_listing_order(monkeyp
     assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(95)]
     assert sorted(log) == list(range(0, 95, 10))
     assert first.log[0] == 0
-    assert 1 < len(workers) <= library.PAGERS
+    assert 1 < len(workers) <= library.WIDEST
     assert max(w.widest for w in workers) == 1
     assert all(w.closed == 1 for w in workers)
     assert progress == [(n, 95) for n in list(range(10, 95, 10)) + [95]]
@@ -1382,9 +1387,9 @@ def test_a_page_client_of_another_account_fails_the_enumeration(monkeypatch):
     assert workers and all(w.closed == 1 for w in workers)
 
 
-def test_a_server_that_caps_its_pages_is_read_one_page_at_a_time(monkeypatch):
-    """A first page shorter than was asked for says the offsets cannot be
-    known ahead: the listing is followed from where each page ended."""
+def test_a_server_that_caps_its_pages_is_asked_for_no_more(monkeypatch):
+    """A first page shorter than was asked for is the most the server hands
+    out at once: the pages after it are that long."""
 
     def capped(start, reply):
         reply["Items"] = reply["Items"][:7]
@@ -1393,14 +1398,64 @@ def test_a_server_that_caps_its_pages_is_read_one_page_at_a_time(monkeypatch):
     first, workers, factory, log = paged(monkeypatch, 40, capped)
     rows = fetch_kind(first, LIB, "Movie", api_factory=factory)
     assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(40)]
-    assert not workers
-    assert log == list(range(0, 40, 7))
+    assert sorted(log) == list(range(0, 40, 7))
 
 
-def test_two_pages_need_no_second_client(monkeypatch):
-    first, workers, factory, log = paged(monkeypatch, 20)
-    assert len(fetch_kind(first, LIB, "Movie", api_factory=factory)) == 20
-    assert not workers and log == [0, 10]
+def test_a_cap_above_the_first_page_is_found_by_a_later_one(monkeypatch):
+    """Pages grow: the server hands out fifteen, and the first asks for ten."""
+    from kofin.sync.backends.api import library
+    from kofin.sync.backends.api.pace import Bounds
+
+    def capped(start, reply):
+        reply["Items"] = reply["Items"][:15]
+        return reply
+
+    first, _, factory, log = paged(monkeypatch, 200, capped)
+    monkeypatch.setattr(library, "VIDEO", Bounds(10, 5, 40))
+    rows = fetch_kind(first, LIB, "Movie", api_factory=factory)
+    assert [r["Id"] for r in rows] == ["m%04d" % n for n in range(200)]
+    assert len(log) == len(set(log))
+
+
+def test_a_listing_of_one_page_needs_no_second_client(monkeypatch):
+    first, workers, factory, log = paged(monkeypatch, 10)
+    assert len(fetch_kind(first, LIB, "Movie", api_factory=factory)) == 10
+    assert not workers and log == [0]
+
+
+def test_a_listing_that_ends_early_proves_nothing(monkeypatch):
+    """What it does not name is removed, so the count is the last word."""
+    from kofin.sync.backends.api import library
+
+    server, _, _, _ = paged(monkeypatch, 40)
+    walk = library.walk
+    monkeypatch.setattr(
+        library, "walk", lambda *a, **k: (p for p in walk(*a, **k) if p.page.start < 30)
+    )
+    with pytest.raises(ValueError, match="incomplete Movie listing"):
+        fetch_kind(server, LIB, "Movie")
+
+
+def test_a_page_is_on_its_way_while_the_items_of_the_last_are_taken(monkeypatch):
+    """One at a time as well: a slow device unpacks a page while the server
+    makes the next."""
+    from kofin.sync.backends.api.pace import Bounds, Pace
+
+    first, workers, factory, log = paged(monkeypatch, 40)
+    seen = []
+
+    def taken(fetched, total):
+        end = time.monotonic() + 5
+        while len(log) < min(4, fetched // 10 + 1) and time.monotonic() < end:
+            time.sleep(0.001)
+        seen.append(len(log))
+
+    pacing = Pace(Bounds(10, 10, 10), widest=1)
+    rows = fetch_kind(
+        first, LIB, "Movie", on_page=taken, api_factory=factory, pace=pacing
+    )
+    assert len(rows) == 40 and seen == [2, 3, 4, 4]
+    assert len(workers) == 1 and workers[0].widest == 1
 
 
 def _whitelist(monkeypatch, *libraries):
@@ -1685,7 +1740,7 @@ def test_a_release_the_server_cannot_answer_is_asked_again(store, monkeypatch):
     server.libraries[LIB][0]["UserData"] = {"Played": True, "PlayCount": 1}
     answer = server.items
 
-    def away(params):
+    def away(params, paced=False):
         raise OSError("server away")
 
     server.items = away
@@ -1932,7 +1987,7 @@ def test_a_stop_ends_a_large_fetch_between_its_requests(store, monkeypatch):
     asked = []
     items = server.items
 
-    def listing(params):
+    def listing(params, paced=False):
         asked.append("items")
         return items(params)
 
@@ -1951,7 +2006,7 @@ def test_a_stop_ends_a_large_fetch_between_its_requests(store, monkeypatch):
     asked.clear()
     server.special_features = lambda item_id: []
 
-    def listing_then_stop(params):
+    def listing_then_stop(params, paced=False):
         stop.append(True)
         return listing(params)
 
@@ -2084,7 +2139,7 @@ def test_a_removal_of_no_artist_asks_the_server_nothing(store, monkeypatch):
     store.publish([movie(), movie("b")], library=LIB)
     asked = []
     original = server.items
-    server.items = lambda params: asked.append(params) or original(params)
+    server.items = lambda params, paced=False: asked.append(params) or original(params)
     w = worker(store, server, [LIB], monkeypatch)
     w.command("removed", ["a"])
     assert store.state("a").operation == "remove"
@@ -2139,7 +2194,7 @@ def test_an_artist_no_selected_music_library_credits_is_not_placed(store, monkey
     store.set_watermark(watermark=unix_to_watermark(500), enumerated=time.time())
     asked = []
     items = server.items
-    server.items = lambda params: (
+    server.items = lambda params, paced=False: (
         asked.append(params["ParentId"]) if params.get("ArtistIds") else None
     ) or items(params)
     w = worker(
@@ -2159,7 +2214,7 @@ def _asked(server):
     asked = []
     items = server.items
 
-    def recording(params):
+    def recording(params, paced=False):
         if params.get("Ids"):
             asked.extend(params["Ids"].split(","))
         return items(params)

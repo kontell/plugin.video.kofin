@@ -1,5 +1,7 @@
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -129,6 +131,100 @@ def test_a_transient_status_that_never_clears_is_raised_as_itself(monkeypatch):
         transport.request("GET", "http://s/x")
     assert exc.value.status == 503
     assert len(session.calls) == 4  # one try plus the GET budget of three
+
+
+def test_a_paced_request_left_unanswered_is_not_sent_again(monkeypatch):
+    """Jellyfin finishes a page whether or not anybody waits for it: a second
+    one is for the listing to decide, not the ladder."""
+    transport, session = make_http(monkeypatch, [requests.ReadTimeout("slow")])
+    with pytest.raises(http.TimedOut):
+        transport.request("GET", "http://s/Items", paced=True)
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("paced", [True, False])
+def test_an_answer_that_stops_half_way_is_a_timeout_too(paced):
+    """Once the headers have come, requests calls the silence after them a
+    lost connection."""
+    asked, over = [], threading.Event()
+
+    class Stalls(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "99")
+            self.end_headers()
+            self.wfile.write(b'{"Items": [')
+            self.wfile.flush()
+            over.wait(10)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Stalls)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(http.ServerUnreachable) as raised:
+            http.Http().request(
+                "GET",
+                "http://127.0.0.1:%d/Items" % server.server_port,
+                timeout=(5, 0.1),
+                retries=2,
+                paced=paced,
+            )
+    finally:
+        over.set()
+        server.shutdown()
+        server.server_close()
+    assert isinstance(raised.value, http.TimedOut) is paced
+    assert len(asked) == (1 if paced else 3)
+
+
+def test_a_paced_request_rides_out_a_lost_connection(monkeypatch):
+    transport, session = make_http(
+        monkeypatch,
+        [
+            requests.ConnectionError("reset"),
+            requests.ConnectTimeout("no route"),
+            FakeResponse(200, {"ok": 1}),
+        ],
+    )
+    response = transport.request("GET", "http://s/Items", paced=True)
+    assert response.json() == {"ok": 1} and len(session.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "header, seconds",
+    [
+        ("005", 5.0),
+        ("120", 120.0),
+        (None, None),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+    ],
+)
+@pytest.mark.parametrize("status", http.RETRY_STATUSES)
+def test_a_paced_request_hands_on_what_a_busy_server_asked_for(
+    monkeypatch, status, header, seconds
+):
+    answer = FakeResponse(status)
+    answer.headers = {"Retry-After": header} if header else {}
+    transport, session = make_http(monkeypatch, [answer])
+    with pytest.raises(http.HttpError) as raised:
+        transport.request("GET", "http://s/Items", paced=True)
+    assert (raised.value.status, raised.value.retry_after) == (status, seconds)
+    assert len(session.calls) == 1
+
+
+def test_any_other_request_is_replayed_after_a_read_timeout(monkeypatch):
+    """A connection that died without a word is only noticed by one."""
+    transport, session = make_http(
+        monkeypatch, [requests.ReadTimeout("dead"), FakeResponse(200, {"ok": 1})]
+    )
+    assert transport.request("GET", "http://s/x").json() == {"ok": 1}
+    assert len(session.calls) == 2
 
 
 def test_post_is_never_retried_by_default(monkeypatch):

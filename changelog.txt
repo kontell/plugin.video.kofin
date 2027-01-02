@@ -1,6 +1,7 @@
 v1.0.4
 - Movies and music videos whose year is sent as a full date no longer keep the library updating over and over.
 - One item Kodi cannot store as sent no longer holds up the rest of a library update.
+- Syncing works with slow Jellyfin servers, and asks less of a busy one.
 
 v1.0.3
 - Playlists made or changed in Jellyfin reach Kodi without a library update.

@@ -56,6 +56,13 @@ class ServerUnreachable(JellyfinError):
     pass
 
 
+class TimedOut(ServerUnreachable):
+    """The server took a paced request and had not answered it in time.
+
+    Jellyfin finishes a listing whether or not anybody still waits for it,
+    so it is probably still at work on this one."""
+
+
 class Abandoned(ServerUnreachable):
     """The caller's stop request ended the exchange, not the server.
 
@@ -69,9 +76,20 @@ class Unauthorized(JellyfinError):
 
 
 class HttpError(JellyfinError):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(
+        self, status: int, message: str, retry_after: float | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
+        # The seconds the answer's Retry-After asked for, None without one.
+        self.retry_after = retry_after
+
+
+def _retry_after(response: Any) -> float | None:
+    """``Retry-After`` in seconds. Its other form, a date, needs the two
+    clocks to agree and is read as none."""
+    value = str((getattr(response, "headers", None) or {}).get("Retry-After") or "")
+    return float(value) if value.strip().isdigit() else None
 
 
 def _sleep(seconds: float) -> bool:
@@ -88,6 +106,7 @@ def run_ladder(
     transport_errors: tuple[type[BaseException], ...],
     abort: Callable[[], bool] | None = None,
     pause: Callable[[float], bool] | None = None,
+    slow_errors: tuple[type[BaseException], ...] = (),
 ) -> Any:
     """The one retry ladder both transports ride: backoff, the abort check
     between attempts, the per-request log line, and the status taxonomy.
@@ -95,6 +114,9 @@ def run_ladder(
     Abort is checked between attempts because Kodi will not finalise a
     script while a thread it started is alive. ``pause`` waits out a backoff
     and answers True to give up; without one the backoff is a plain sleep.
+    With ``slow_errors`` the request is paced (``Http.request``): one of them
+    ends the ladder as ``TimedOut``, and a status that means "not now" is
+    raised at once.
     """
     wait = pause or _sleep
     last_error: BaseException | None = None
@@ -114,6 +136,9 @@ def run_ladder(
                 )
         try:
             response = attempt()
+        except slow_errors as error:
+            LOG.debug("no answer in time for %s: %s", url, error)
+            raise TimedOut("%s %s: %s" % (method, url, error)) from error
         except transport_errors as error:
             LOG.debug(
                 "attempt %d/%d failed for %s: %s",
@@ -138,7 +163,11 @@ def run_ladder(
 
         if response.status_code in (401, 403):
             raise Unauthorized("%s %s -> %d" % (method, url, response.status_code))
-        if response.status_code in RETRY_STATUSES and attempt_index < retries:
+        if (
+            response.status_code in RETRY_STATUSES
+            and attempt_index < retries
+            and not slow_errors
+        ):
             LOG.debug(
                 "attempt %d/%d answered %d for %s; replaying",
                 attempt_index + 1,
@@ -164,6 +193,7 @@ def run_ladder(
             raise HttpError(
                 response.status_code,
                 "%s %s -> %d" % (method, url, response.status_code),
+                _retry_after(response),
             )
         return response
 
@@ -325,8 +355,18 @@ class Http:
         json_body: dict[str, Any] | None = None,
         timeout: tuple[float, float] | None = None,
         retries: int | None = None,
+        paced: bool = False,
     ) -> requests.Response:
+        """One request on the retry ladder.
+
+        ``paced`` is for a caller that decides what follows a server that is
+        slow or busy (a listing, ``sync/backends/api/pace.py``): only a
+        connection that failed is replayed, a request the server did not
+        answer in time raises ``TimedOut``, and a busy status its
+        ``HttpError``.
+        """
         import requests
+        from urllib3.exceptions import ReadTimeoutError
 
         if retries is None:
             retries = METHOD_RETRIES.get(method.upper(), 0)
@@ -334,15 +374,22 @@ class Http:
         def attempt() -> requests.Response:
             # Redirects reach run_ladder's 3xx refusal like they do on the
             # stdlib transport, instead of being followed here alone.
-            return self.session().request(
-                method,
-                url,
-                headers=headers,
-                params=params,
-                json=json_body,
-                timeout=timeout or DEFAULT_TIMEOUT,
-                allow_redirects=False,
-            )
+            try:
+                return self.session().request(
+                    method,
+                    url,
+                    headers=headers,
+                    params=params,
+                    json=json_body,
+                    timeout=timeout or DEFAULT_TIMEOUT,
+                    allow_redirects=False,
+                )
+            except requests.ConnectionError as error:
+                # requests calls an answer that stops half way a lost
+                # connection, and only one that never began a timeout.
+                if error.args and isinstance(error.args[0], ReadTimeoutError):
+                    raise requests.ReadTimeout(error) from error
+                raise
 
         response: requests.Response = run_ladder(
             method,
@@ -359,6 +406,7 @@ class Http:
             ),
             abort=self._abort,
             pause=self._pause,
+            slow_errors=(requests.ReadTimeout,) if paced else (),
         )
         return response
 

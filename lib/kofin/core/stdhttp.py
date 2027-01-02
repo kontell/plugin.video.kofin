@@ -84,9 +84,10 @@ class StdlibHttp(Http):
     """A kept-alive connection to one origin, over ``http.client``.
 
     Subclasses :class:`Http` so it can be handed to ``Api`` unchanged.
-    ``request`` and ``close`` are this transport's; ``session`` and ``stream``
-    are the requests path and raise here, so a caller that reaches them fails
-    at once instead of paying the import this class exists to avoid.
+    ``request`` and ``close`` are this transport's; ``session``, ``stream``
+    and a paced request are the requests path and raise here, so a caller that
+    reaches them fails at once instead of paying the import this class exists
+    to avoid.
 
     One connection per thread, reused across that thread's calls: the play
     route makes three or four, and paying a TLS handshake for each would give
@@ -207,7 +208,10 @@ class StdlibHttp(Http):
         json_body: dict[str, Any] | None = None,
         timeout: tuple[float, float] | None = None,
         retries: int | None = None,
+        paced: bool = False,
     ) -> Any:
+        if paced:
+            raise RuntimeError("StdlibHttp paces nothing; listings run on the service")
         if retries is None:
             retries = METHOD_RETRIES.get(method.upper(), 0)
         connect_timeout, read_timeout = timeout or DEFAULT_TIMEOUT
