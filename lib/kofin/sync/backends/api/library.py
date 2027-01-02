@@ -934,6 +934,7 @@ class Library(threading.Thread):
             set(settings.get_list("librarySelection"))
             - set(private.get_sync()["Whitelist"])
             - self._unsynced_tried
+            - self._named()
         )
         if unsynced and enumerated and watermark and not self._full_due:
             # Selected while no worker was running to hear the setting change.
@@ -941,7 +942,7 @@ class Library(threading.Thread):
             self._catchup_due = time.monotonic() + 30
             self._bar().attend()
             try:
-                self.full_sync(unsynced)
+                late = self.full_sync(unsynced)
             except InterruptedError:
                 raise
             except Exception:
@@ -949,8 +950,10 @@ class Library(threading.Thread):
                 # sends, which comes again until it is done.
                 self._queue.put(("SyncLibrary", {"Id": ",".join(unsynced)}, True))
                 raise
-            return
-        if (
+            if not late:
+                return
+            self._catchup_due = 0.0
+        elif (
             self._full_due
             or not enumerated
             or not watermark
@@ -994,6 +997,18 @@ class Library(threading.Thread):
             self._catchup_due = (
                 0.0 if self._full_due else time.monotonic() + CATCHUP_INTERVAL
             )
+
+    def _named(self) -> set[str]:
+        """The libraries a queued command is to list, and to list again until
+        it has."""
+        with self._queue.mutex:
+            queued = list(self._queue.queue)
+        return {
+            library
+            for command, data, *_ in queued
+            if command == "SyncLibrary"
+            for library in data.get("Id", "").split(",")
+        }
 
     def stale_listings(self) -> list[str]:
         """The synced, selected libraries whose last published listing asked
