@@ -437,6 +437,111 @@ def test_a_listing_gone_on_with_begins_where_it_is_told():
     assert at == 300
 
 
+@pytest.mark.parametrize("seconds", [29.0, 60.0])
+def test_few_pages_wait_behind_one_that_hangs(seconds):
+    """Whether it answers after all or is given up on. They are a page's rows
+    each, as they came."""
+    server = Modelled(6616, 0.05, 0.0095, lambda n: 1.0)
+    ask, answer = server.ask, server.answer
+    given = taken = most = at = 0
+
+    def asked(page):
+        ask(page)
+        if len(server.asked) == 20:
+            server.running[page] = seconds
+
+    def answered():
+        nonlocal given, most
+        got = answer()
+        given += got.error is None
+        most = max(most, given - taken)
+        return got
+
+    server.ask, server.answer = asked, answered
+    for page in walk(server, Pace(VIDEO), server.rest):
+        assert page.page.start == at
+        at += page.items
+        taken += 1
+    assert at == 6616
+    assert server.widest == pace.WIDEST and most <= pace.AHEAD * pace.WIDEST
+
+
+class Fickle:
+    """Pages that answer in any order, hang, fail and are cut at a cap."""
+
+    def __init__(self, seed):
+        self.dice = random.Random(seed)
+        self.total = self.dice.choice([0, 1, 26, self.dice.randrange(1500)])
+        self.most = self.dice.choice([10**6, 10**6, 7, 40])
+        self.trouble = self.dice.choice([0, 0.05, 0.3])
+        self.flying, self.now, self.asked = [], 0.0, 0
+        self.given = self.taken = self.held = 0
+
+    def ask(self, page):
+        self.asked += 1
+        assert self.asked < 3000, "asks for ever"
+        took = self.dice.choice([0.5, 1.0, 1.0, 1.5, 25.0])
+        self.flying.append((self.now + took, self.asked, page, self.now))
+
+    def answer(self):
+        self.flying.sort()
+        when, _, page, began = self.flying.pop(0)
+        self.now = max(self.now, when)
+        if self.dice.random() < self.trouble:
+            error = self.dice.choice([TimedOut("slow"), HttpError(503, "busy")])
+            return Answer(page, None, 0, None, error, began, self.now)
+        self.given += 1
+        self.held = max(self.held, self.given - self.taken)
+        items = max(0, min(page.limit, self.most, self.total - page.start))
+        return Answer(page, None, items, self.total, None, began, self.now)
+
+    def rest(self, seconds):
+        self.now += seconds
+        return False
+
+
+@pytest.mark.parametrize("bounds", [VIDEO, MUSIC, VIDEO._replace(most=25)])
+def test_whatever_the_server_does_a_listing_is_whole_or_fails(bounds):
+    """Deletions are proved by it: it never just ends."""
+    whole = 0
+    for seed in range(400):
+        server, at = Fickle(seed), 0
+        try:
+            for answer in walk(server, Pace(bounds), server.rest):
+                start, limit = answer.page
+                assert start == at, seed
+                assert answer.items == min(limit, server.total - start), seed
+                at += answer.items
+                server.taken += 1
+        except (TimedOut, HttpError):
+            assert server.trouble, seed
+            continue
+        assert at == server.total, seed
+        assert server.held <= pace.AHEAD * pace.WIDEST, seed
+        whole += 1
+    assert whole > 300
+
+
+@pytest.mark.parametrize("bounds", [VIDEO, MUSIC])
+def test_a_listing_gone_on_with_is_whole_or_fails_too(bounds):
+    for seed in range(300):
+        server = Fickle(seed)
+        at = begun = server.dice.randrange(server.total + 1)
+        try:
+            pages = walk(server, Pace(bounds), server.rest, server.total, start=begun)
+            for answer in pages:
+                start, limit = answer.page
+                assert start == at, seed
+                assert answer.items == min(limit, server.total - start), seed
+                at += answer.items
+                server.taken += 1
+        except (TimedOut, HttpError):
+            assert server.trouble, seed
+            continue
+        assert at == server.total, seed
+        assert server.held <= pace.AHEAD * pace.WIDEST, seed
+
+
 def test_a_listing_of_known_length_asks_for_no_more_than_it():
     server = Scripted(0, took=1.0)
     server.total = 120
